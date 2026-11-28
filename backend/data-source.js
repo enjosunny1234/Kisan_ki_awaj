@@ -1,0 +1,149 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+const directory = path.dirname(fileURLToPath(import.meta.url))
+const dataset = JSON.parse(readFileSync(path.join(directory, "data", "prices.json"), "utf8"))
+const aliases = new Map()
+
+for (const crop of dataset.crops) {
+  aliases.set(crop.id, crop)
+  aliases.set(crop.name.toLocaleLowerCase("en-IN"), crop)
+  for (const alias of crop.aliases) aliases.set(normalize(alias), crop)
+}
+
+const marketAliases = {
+  budaun: ["budaun", "badaun", "बदायूं", "बदायूँ"],
+  bareilly: ["bareilly", "बरेली"],
+  agra: ["agra", "आगरा"],
+  lucknow: ["lucknow", "लखनऊ"],
+  kanpur: ["kanpur", "कानपुर"],
+  meerut: ["meerut", "मेरठ"],
+  aligarh: ["aligarh", "अलीगढ़", "अलीगढ"],
+  moradabad: ["moradabad", "मुरादाबाद"],
+}
+
+function normalize(value) {
+  return String(value ?? "")
+    .toLocaleLowerCase("en-IN")
+    .normalize("NFC")
+    .trim()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+}
+
+export function resolveCrop(value) {
+  const key = normalize(value)
+  if (aliases.has(key)) return aliases.get(key)
+  const words = ` ${key} `
+  return dataset.crops.find((crop) => crop.aliases.some((alias) => words.includes(` ${normalize(alias)} `))) ?? null
+}
+
+export function normalizeMarket(value) {
+  const display = String(value ?? "").trim().replace(/\s+/g, " ")
+  const normalized = normalize(display).replace(/\s+(mandi|market)$/, "")
+  for (const [id, names] of Object.entries(marketAliases)) {
+    if (names.some((name) => normalized === normalize(name))) {
+      return dataset.markets.find((market) => market.id === id)
+    }
+  }
+  if (!display) return null
+  return {
+    id: normalized.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "unknown",
+    name: display.replace(/\b\w/g, (letter) => letter.toLocaleUpperCase("en-IN")),
+  }
+}
+
+export function marketFromId(value) {
+  const id = normalize(value)
+  return dataset.markets.find((market) => market.id === id)
+    ?? normalizeMarket(value)
+}
+
+export function getSampleDataset() {
+  return dataset
+}
+
+export function arrivalDateToIso(value) {
+  const raw = String(value ?? "").trim()
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  const year = Number(dmy?.[3] ?? iso?.[1])
+  const month = Number(dmy?.[2] ?? iso?.[2])
+  const day = Number(dmy?.[1] ?? iso?.[3])
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
+  return `${year.toString().padStart(4, "0")}-${month.toString().padStart(2, "0")}-${day.toString().padStart(2, "0")}`
+}
+
+function numericPrice(value) {
+  const result = Number(String(value ?? "").replaceAll(",", "").trim())
+  return Number.isFinite(result) && result >= 0 ? result : null
+}
+
+export function normalizeApiRecord(record) {
+  const crop = resolveCrop(record?.commodity)
+  const market = normalizeMarket(record?.market)
+  const date = arrivalDateToIso(record?.arrival_date)
+  const modalPrice = numericPrice(record?.modal_price)
+  if (
+    normalize(record?.state) !== normalize("Uttar Pradesh")
+    || !crop
+    || !market
+    || !date
+    || modalPrice === null
+  ) return null
+
+  return {
+    date,
+    state: "Uttar Pradesh",
+    district: String(record.district ?? "").trim(),
+    market: market.name,
+    marketKey: market.id,
+    commodity: crop.name,
+    cropId: crop.id,
+    minPrice: numericPrice(record.min_price),
+    maxPrice: numericPrice(record.max_price),
+    modalPrice,
+    arrivalDate: String(record.arrival_date).trim(),
+    source: "Agmarknet via data.gov.in",
+  }
+}
+
+export async function fetchMandiPrices({ apiKey, resourceId }) {
+  if (!apiKey || !resourceId) throw new Error("Missing API_KEY or RESOURCE_ID in .env.")
+
+  const pageSize = 1000
+  const allRows = []
+  let offset = 0
+  let total = null
+  let pageCount = 0
+
+  while (total === null || offset < total) {
+    pageCount += 1
+    if (pageCount > 500) throw new Error("Stopped after 500 pages; data.gov.in pagination did not finish.")
+    const url = new URL(`https://api.data.gov.in/resource/${encodeURIComponent(resourceId)}`)
+    url.searchParams.set("api-key", apiKey)
+    url.searchParams.set("format", "json")
+    url.searchParams.set("filters[state]", "Uttar Pradesh")
+    url.searchParams.set("limit", String(pageSize))
+    url.searchParams.set("offset", String(offset))
+
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+    if (!response.ok) throw new Error(`data.gov.in request failed with HTTP ${response.status}.`)
+    const payload = await response.json()
+    if (!Array.isArray(payload.records)) {
+      const message = String(payload.message ?? payload.error ?? "data.gov.in response did not contain records.")
+      throw new Error(message.replaceAll(apiKey, "[redacted]"))
+    }
+
+    const page = payload.records
+    allRows.push(...page.map(normalizeApiRecord).filter(Boolean))
+    const reportedTotal = Number(payload.total)
+    if (Number.isFinite(reportedTotal) && reportedTotal >= 0) total = reportedTotal
+    offset += page.length
+    if (page.length < pageSize || page.length === 0) break
+  }
+
+  return allRows
+}

@@ -1,0 +1,18 @@
+services:
+  kisan-awaaz:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      API_KEY: ${API_KEY:-}
+      RESOURCE_ID: ${RESOURCE_ID:-}
+      ADMIN_SYNC_SECRET: ${ADMIN_SYNC_SECRET:-}
+      DATABASE_PATH: /app/data/mandi.sqlite
+    volumes:
+      - mandi_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  mandi_data:
