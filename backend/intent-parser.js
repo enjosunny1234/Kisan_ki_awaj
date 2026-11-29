@@ -61,6 +61,67 @@ export function isLocalPriceQuery(text) {
   ].some((phrase) => normalized.includes(phrase))
 }
 
+export function parseRequestedDate(text, today) {
+  const normalized = String(text ?? "")
+    .toLocaleLowerCase("en-IN")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{M}\p{N}/-]+/gu, " ")
+    .trim()
+  const iso = normalized.match(/(?:^|\s)(\d{4})-(\d{2})-(\d{2})(?:\s|$)/)
+  const dmy = normalized.match(/(?:^|\s)(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s|$)/)
+  const numeric = iso
+    ? `${iso[1]}-${iso[2]}-${iso[3]}`
+    : dmy
+      ? `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`
+      : null
+  if (numeric) {
+    const parsed = new Date(`${numeric}T00:00:00.000Z`)
+    return Number.isNaN(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== numeric
+      ? null
+      : numeric
+  }
+
+  const monthNames = {
+    jan: 1, january: 1, जनवरी: 1,
+    feb: 2, february: 2, फ़रवरी: 2, फरवरी: 2,
+    mar: 3, march: 3, मार्च: 3,
+    apr: 4, april: 4, अप्रैल: 4,
+    may: 5, मई: 5,
+    jun: 6, june: 6, जून: 6,
+    jul: 7, july: 7, जुलाई: 7,
+    aug: 8, august: 8, अगस्त: 8,
+    sep: 9, sept: 9, september: 9, सितंबर: 9, सितम्बर: 9,
+    oct: 10, october: 10, अक्टूबर: 10,
+    nov: 11, november: 11, नवंबर: 11, नवम्बर: 11,
+    dec: 12, december: 12, दिसंबर: 12, दिसम्बर: 12,
+  }
+  const named = normalized.match(/(?:^|\s)(\d{1,2})\s+([\p{L}\p{M}]+)(?:\s+(\d{4}))?(?:\s|$)/u)
+  if (named && monthNames[named[2]] && today) {
+    const year = Number(named[3] ?? today.slice(0, 4))
+    const month = monthNames[named[2]]
+    const day = Number(named[1])
+    const candidate = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+    const parsed = new Date(`${candidate}T00:00:00.000Z`)
+    if (!Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === candidate) return candidate
+    return null
+  }
+
+  const padded = ` ${normalized} `
+  const yesterdayPhrases = [
+    "yesterday", "previous day", "last day", "kal", "कल",
+    "ਕੱਲ੍ਹ", "ਕੱਲ", "काल", "গতকাল", "நேற்று", "నిన్న",
+  ]
+  if (yesterdayPhrases.some((phrase) => padded.includes(` ${phrase} `) || normalized === phrase)) {
+    const date = new Date(`${today}T00:00:00.000Z`)
+    date.setUTCDate(date.getUTCDate() - 1)
+    return date.toISOString().slice(0, 10)
+  }
+
+  const todayPhrases = ["today", "आज", "ਅੱਜ", "आज", "আজ", "இன்று", "ఈరోజు"]
+  if (todayPhrases.some((phrase) => padded.includes(` ${phrase} `) || normalized === phrase)) return today
+  return null
+}
+
 export function parseIntent(text, context = {}) {
   const normalized = String(text ?? "").toLocaleLowerCase("en-IN").normalize("NFC")
   const marketId = findMandiId(normalized)

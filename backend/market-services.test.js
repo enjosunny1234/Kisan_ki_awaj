@@ -11,7 +11,7 @@ import {
   rankPrices,
 } from "./market-services.js"
 import { listFolderPrices } from "./folder-prices.js"
-import { mandiDirectory, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import { indiaDate, syncMandiPrices } from "./sync.js"
 
 function makeDb() {
@@ -20,7 +20,8 @@ function makeDb() {
     CREATE TABLE mandi_prices (
       date TEXT, state TEXT, district TEXT, market TEXT, market_key TEXT,
       commodity TEXT, crop_id TEXT, min_price REAL, max_price REAL,
-      modal_price REAL, arrival_date TEXT, source TEXT
+      modal_price REAL, arrival_date TEXT, source TEXT,
+      PRIMARY KEY (date, state, market, commodity)
     );
     CREATE TABLE mandi_locations (
       market_key TEXT PRIMARY KEY, state TEXT, district TEXT, mandi TEXT,
@@ -211,7 +212,7 @@ test("saved alerts can be deleted and trigger when a sync inserts a crossing pri
   db.close()
 })
 
-test("an empty failed sync inserts clearly labelled sample data into SQLite", async () => {
+test("a failed sync never invents or inserts sample prices", async () => {
   const db = makeDb()
   const result = await syncMandiPrices({
     database: db,
@@ -220,22 +221,11 @@ test("an empty failed sync inserts clearly labelled sample data into SQLite", as
     },
   })
   const rows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
+  const allRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count
   assert.equal(result.status, "error")
-  assert.equal(result.sampleFallbackUsed, true)
-  assert.ok(result.sampleRowsAdded >= 10_000)
-  assert.ok(rows >= 10_000)
-  assert.equal(db.prepare("SELECT COUNT(DISTINCT crop_id) AS count FROM mandi_prices").get().count, 10)
-  assert.equal(db.prepare("SELECT COUNT(DISTINCT date) AS count FROM mandi_prices").get().count, 7)
-  assert.ok(db.prepare("SELECT COUNT(DISTINCT market_key) AS count FROM mandi_prices").get().count > 100)
-  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'").get().count, 0)
-  for (const location of mandiDirectory) {
-    const prices = listFolderPrices(db, {
-      marketKey: location.marketKey,
-      state: location.state,
-      district: location.district,
-      today: indiaDate(),
-    })
-    assert.equal(prices.length, 10, `${location.mandi} should have all ten sample crops`)
-  }
+  assert.equal(result.sampleFallbackUsed, false)
+  assert.equal(result.sampleRowsAdded, 0)
+  assert.equal(rows, 0)
+  assert.equal(allRows, 0)
   db.close()
 })

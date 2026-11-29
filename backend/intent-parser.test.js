@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { parseHindiNumber, parseIntent } from "./intent-parser.js"
+import { parseHindiNumber, parseIntent, parseRequestedDate } from "./intent-parser.js"
 
 test("parses Hindi voice intents", () => {
   const examples = [
@@ -68,4 +68,11 @@ test("parses change-location and what-is-my-location voice commands", () => {
 
 test("asks for clarification instead of treating unclear speech as a price query", () => {
   assert.equal(parseIntent("something unclear", { crop: "wheat", marketId: "bareilly" }).intent, "help")
+})
+
+test("parses requested dates without inventing dates", () => {
+  assert.equal(parseRequestedDate("yesterday's wheat price", "2026-11-30"), "2026-11-29")
+  assert.equal(parseRequestedDate("29 November 2026", "2026-11-30"), "2026-11-29")
+  assert.equal(parseRequestedDate("2026-11-29", "2026-11-30"), "2026-11-29")
+  assert.equal(parseRequestedDate("31/02/2026", "2026-11-30"), null)
 })

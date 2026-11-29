@@ -51,7 +51,7 @@ Start the app:
 npm run dev
 ```
 
-Open the Vite URL (normally `http://localhost:5173`). The Vite server proxies `/api` requests to Express on port `3000`. The mandi directory is seeded independently of price data. When the database has no prices and sync fails or has no credentials, clearly labeled `Sample data` is inserted into SQLite for the demo; it is not live market data.
+Open the Vite URL (normally `http://localhost:5173`). The Vite server proxies `/api` requests to Express on port `3000`. The mandi directory is seeded independently of price data. A failed sync does not create prices; a price question without a saved live snapshot is looked up against data.gov.in when credentials are configured.
 
 The first sync is attempted automatically at backend startup. To run it manually, use either the hidden admin page at `http://localhost:5173/admin` and enter `ADMIN_SYNC_SECRET`, or:
 
@@ -66,7 +66,7 @@ The endpoint returns its status, rows added, and any errors. Sync results are al
 
 Import this repository into Vercel and keep the detected build command (`npm run build`) and output directory (`dist`). The `vercel.json` routes `/api/*` to the Express serverless function and sends frontend routes to the Vite app. No separate Node server or cron job runs in Vercel; its SQLite database is temporary per function instance, so saved prices and alerts are not persistent there. No sample prices are used when saved data is absent.
 
-Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables only if you later connect a persistent store and scheduled sync. Browser speech recognition requires microphone permission and a secure HTTPS deployment; use the language selector to choose the language you are speaking. A serverless SQLite database remains temporary per function instance.
+Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables to enable on-demand live queries. The serverless SQLite database is temporary per function instance, so Vercel does not provide durable snapshots, alerts, or scheduled sync. Browser speech recognition requires microphone permission and a secure HTTPS deployment; use the language selector to choose the language you are speaking.
 
 ## API
 
@@ -80,11 +80,11 @@ Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables only if 
 - `GET /api/locations/states`, `/api/locations/districts?state=Uttar%20Pradesh`, and `/api/locations/mandis?state=Uttar%20Pradesh&district=Budaun` — cascading selector options, even when no prices are saved.
 - `GET /api/prices?market=bareilly` — all saved crop prices for a mandi; add `state=Punjab` and optional `district=`/`crop=` to search saved prices across a state or district.
 - `GET /api/status` — directory/price counts, latest saved price date, and last sync status.
-- `POST /api/query` — rule-based Hindi, English, and Hinglish voice intent handling.
+- `POST /api/query` — rule-based crop, mandi, area, and date parsing; reads saved snapshots first, then requests matching records from data.gov.in and persists valid live records.
 - `POST /api/alerts`, `GET /api/alerts`, and `DELETE /api/alerts/:id` — SQLite-backed price alerts.
 - `POST /api/admin/sync` — protected manual sync.
 
-Crop lookup accepts the configured crop aliases in supported Indian languages and tolerates small spelling or speech-recognition errors. A mandi-only query lists all its saved crop prices; a state-only query lists saved prices for that state. It cannot provide a reliable price for crops outside the dataset.
+Crop lookup accepts the configured Hindi, English, Punjabi, Marathi, Bengali, Tamil, and Telugu aliases and tolerates small spelling or speech-recognition errors. A mandi-only query lists its saved live crop prices; crop-specific state and mandi queries can request live records when a snapshot is missing. It cannot provide a reliable price for crops outside the dataset.
 
 Price records include `arrival_date`, `source`, and `isStale`, along with the source field names. Quotes are compared in rupees per quintal. New public endpoints share the API's per-IP rate limit.
 
@@ -100,7 +100,7 @@ Price records include `arrival_date`, `source`, and `isStale`, along with the so
 
 ## Fallback behavior
 
-Farmer price queries never call data.gov.in directly. They read saved SQLite snapshots and use a five-minute in-memory cache. The scheduled sync requests each state represented in the static mandi directory and stores supported crop records in SQLite. Live prices retain the source and arrival date. If the database is empty and the initial sync fails or has no credentials, labeled sample rows are saved in SQLite with source `Sample data` and the current sample date. These figures are for demo/testing only and must not be treated as actual mandi rates. The demo sample covers only selected Uttar Pradesh mandis; other mandis correctly report that no saved rate is available until a successful sync adds data. A later successful sync removes sample rows before storing live data.
+Price answers are never generated or estimated. They come from saved live SQLite snapshots or a filtered on-demand request to the configured data.gov.in Agmarknet resource. Valid provider records are normalized and saved with their actual arrival date, source, and min/max/modal prices. If credentials are absent, the provider is unavailable, or no matching record exists, the API returns a clear unavailable/no-price response; it does not create sample or synthetic prices. A startup cleanup removes any legacy rows labeled `Sample data`.
 
 If there is no saved quote for a crop/mandi, the API reports that no saved price is available. If fewer than two daily snapshots exist, yesterday's price is explicitly reported as not saved yet. The `backend/data/prices.json` file contains crop names and aliases only. The sync job retains 90 days of source snapshots.
 

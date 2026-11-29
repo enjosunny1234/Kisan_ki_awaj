@@ -168,42 +168,87 @@ export function normalizeApiRecord(record) {
   }
 }
 
-export async function fetchMandiPrices({ apiKey, resourceId }) {
+async function fetchApiRecords({ apiKey, resourceId, filters, maxPages = 500 }) {
   if (!apiKey || !resourceId) throw new Error("Missing API_KEY or RESOURCE_ID in .env.")
 
   const pageSize = 1000
   const allRows = []
   let pageCount = 0
 
-  for (const state of supportedStates) {
-    let offset = 0
-    let total = null
-    while (total === null || offset < total) {
-      pageCount += 1
-      if (pageCount > 500) throw new Error("Stopped after 500 pages; data.gov.in pagination did not finish.")
-      const url = new URL(`https://api.data.gov.in/resource/${encodeURIComponent(resourceId)}`)
-      url.searchParams.set("api-key", apiKey)
-      url.searchParams.set("format", "json")
-      url.searchParams.set("filters[state]", state)
-      url.searchParams.set("limit", String(pageSize))
-      url.searchParams.set("offset", String(offset))
-
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (!response.ok) throw new Error(`data.gov.in request failed with HTTP ${response.status}.`)
-      const payload = await response.json()
-      if (!Array.isArray(payload.records)) {
-        const message = String(payload.message ?? payload.error ?? "data.gov.in response did not contain records.")
-        throw new Error(message.replaceAll(apiKey, "[redacted]"))
-      }
-
-      const page = payload.records
-      allRows.push(...page.map(normalizeApiRecord).filter(Boolean))
-      const reportedTotal = Number(payload.total)
-      if (Number.isFinite(reportedTotal) && reportedTotal >= 0) total = reportedTotal
-      offset += page.length
-      if (page.length < pageSize || page.length === 0) break
+  let offset = 0
+  let total = null
+  while (total === null || offset < total) {
+    pageCount += 1
+    if (pageCount > maxPages) throw new Error(`Stopped after ${maxPages} pages; data.gov.in pagination did not finish.`)
+    const url = new URL(`https://api.data.gov.in/resource/${encodeURIComponent(resourceId)}`)
+    url.searchParams.set("api-key", apiKey)
+    url.searchParams.set("format", "json")
+    for (const [field, value] of Object.entries(filters)) {
+      if (value) url.searchParams.set(`filters[${field}]`, value)
     }
+    url.searchParams.set("limit", String(pageSize))
+    url.searchParams.set("offset", String(offset))
+
+    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+    if (!response.ok) throw new Error(`data.gov.in request failed with HTTP ${response.status}.`)
+    const payload = await response.json()
+    if (!Array.isArray(payload.records)) {
+      const message = String(payload.message ?? payload.error ?? "data.gov.in response did not contain records.")
+      throw new Error(message.replaceAll(apiKey, "[redacted]"))
+    }
+
+    const page = payload.records
+    allRows.push(...page)
+    const reportedTotal = Number(payload.total)
+    if (Number.isFinite(reportedTotal) && reportedTotal >= 0) total = reportedTotal
+    offset += page.length
+    if (page.length < pageSize || page.length === 0) break
   }
 
   return allRows
+}
+
+export async function fetchMandiPrices({ apiKey, resourceId }) {
+  const allRows = []
+  for (const state of supportedStates) {
+    const records = await fetchApiRecords({
+      apiKey,
+      resourceId,
+      filters: { state },
+    })
+    allRows.push(...records.map(normalizeApiRecord).filter(Boolean))
+  }
+  return allRows
+}
+
+export async function fetchMandiPricesForQuery({
+  apiKey,
+  resourceId,
+  crop,
+  market,
+  state,
+  district,
+}) {
+  if (!crop || (!market && !state)) {
+    throw new Error("A crop and either a mandi or state are required for a live market query.")
+  }
+  const records = await fetchApiRecords({
+    apiKey,
+    resourceId,
+    filters: {
+      commodity: crop.name,
+      market,
+      state,
+      district,
+    },
+    maxPages: 5,
+  })
+  const normalizedMarket = market ? normalize(market) : null
+  return records
+    .map(normalizeApiRecord)
+    .filter((record) => record
+      && record.cropId === crop.id
+      && (!normalizedMarket || normalize(record.market) === normalizedMarket)
+      && (!state || normalize(record.state) === normalize(state))
+      && (!district || normalize(record.district) === normalize(district)))
 }

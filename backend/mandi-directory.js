@@ -5,14 +5,14 @@ import { fileURLToPath } from "node:url"
 const directoryPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "data", "mandi-locations.json")
 const rawDirectory = JSON.parse(readFileSync(directoryPath, "utf8"))
 const hindiMarketAliases = {
-  budaun: ["बदायूं", "बदायूँ", "बदायुन"],
-  bareilly: ["बरेली"],
-  agra: ["आगरा"],
-  lucknow: ["लखनऊ"],
-  kanpur: ["कानपुर", "कानपुर नगर"],
-  meerut: ["मेरठ"],
-  aligarh: ["अलीगढ़", "अलीगढ"],
-  moradabad: ["मुरादाबाद"],
+  budaun: ["बदायूं", "बदायूँ", "बदायुन", "ਬਦਾਯੂੰ", "বদায়ুঁ", "பதாயூன்", "బదాయూన్"],
+  bareilly: ["बरेली", "ਬਰੇਲੀ", "বেরেলি", "বেরিলি", "பரேலி", "బరేలీ"],
+  agra: ["आगरा", "ਆਗਰਾ", "আগ্রা", "ஆக்ரா", "ఆగ్రా"],
+  lucknow: ["लखनऊ", "ਲਖਨਊ", "লখনউ", "லக்னோ", "లక్నో"],
+  kanpur: ["कानपुर", "कानपुर नगर", "ਕਾਨਪੁਰ", "কানপুর", "கான்பூர்", "కాన్పూర్"],
+  meerut: ["मेरठ", "ਮੇਰਠ", "মিরাট", "மீரட்", "మీరట్"],
+  aligarh: ["अलीगढ़", "अलीगढ", "ਅਲੀਗੜ੍ਹ", "আলিগড়", "அலிகர்", "అలీగఢ్"],
+  moradabad: ["मुरादाबाद", "ਮੁਰਾਦਾਬਾਦ", "মোরাদাবাদ", "மொராதாபாத்", "మొరాదాబాద్"],
   mathura: ["मथुरा"],
   varanasi: ["वाराणसी", "बनारस"],
   prayagraj: ["प्रयागराज", "इलाहाबाद"],
@@ -221,7 +221,7 @@ function editDistance(left, right) {
   return previous[right.length]
 }
 
-export function findDirectoryMandiMatches(text, { allowFuzzy = true } = {}) {
+export function findDirectoryMandiMatches(text, { allowFuzzy = true, maxDistance = 2 } = {}) {
   const normalizedText = normalize(text)
   const paddedText = ` ${normalizedText} `
   const tokens = normalizedText.split(" ").filter((token) => token.length >= 4)
@@ -243,12 +243,12 @@ export function findDirectoryMandiMatches(text, { allowFuzzy = true } = {}) {
       for (const aliasWord of alias.split(" ")) {
         if (aliasWord.length < 4) continue
         for (const token of tokens) {
-          if (Math.abs(token.length - aliasWord.length) > 2) continue
+          if (Math.abs(token.length - aliasWord.length) > maxDistance) continue
           score = Math.min(score, editDistance(token, aliasWord))
         }
       }
     }
-    if (score <= 2) candidates.push({ ...entry, matchScore: score })
+    if (score <= maxDistance) candidates.push({ ...entry, matchScore: score })
   }
   if (!candidates.length) return []
   const bestScore = Math.min(...candidates.map((entry) => entry.matchScore))

@@ -11,6 +11,8 @@ type Price = {
   emoji: string
   marketId: string
   market: string
+  state?: string
+  district?: string
   today: number
   yesterday: number | null
   change: number | null
@@ -27,9 +29,11 @@ type Price = {
 type QueryReply = {
   intent: string
   price?: Price
+  prices?: Price[]
   crop?: { id: string; name: string; emoji: string }
-  market?: { id: string; name: string }
+  market?: { id: string; name: string; state?: string; district?: string }
   requestedMarket?: { id: string; name: string }
+  scopeLabel?: string
 }
 
 type ApiError = {
@@ -170,15 +174,28 @@ function App() {
         : "Please name both the crop and mandi, for example: wheat price in Bareilly mandi."
     }
     if (payload.code === "NO_YESTERDAY") return t.noYesterday
+    if (payload.code === "LIVE_DATA_UNAVAILABLE") {
+      const messages: Record<LanguageKey, string> = {
+        hi: "लाइव मंडी डेटा अभी उपलब्ध नहीं है। कृपया थोड़ी देर बाद फिर कोशिश करें।",
+        en: "Live mandi data is not configured or is temporarily unavailable. Please try again later.",
+        pa: "ਲਾਈਵ ਮੰਡੀ ਡਾਟਾ ਇਸ ਵੇਲੇ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਬਾਅਦ ਵਿੱਚ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+        mr: "थेट बाजारभाव सध्या उपलब्ध नाहीत. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+        bn: "লাইভ মাণ্ডির তথ্য এখন পাওয়া যাচ্ছে না। অনুগ্রহ করে পরে আবার চেষ্টা করুন।",
+        ta: "நேரடி சந்தைத் தரவு இப்போது கிடைக்கவில்லை. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.",
+        te: "ప్రత్యక్ష మార్కెట్ సమాచారం ప్రస్తుతం అందుబాటులో లేదు. కొద్దిసేపటి తర్వాత మళ్లీ ప్రయత్నించండి.",
+      }
+      return messages[language]
+    }
     if (payload.code === "NO_PRICE") {
       if (payload.alternative) {
         return language === "hi"
           ? `${payload.market?.name ?? "इस मंडी"} में भाव नहीं मिला। ${payload.alternative.name} में ₹${formatPrice(payload.alternative.price)} प्रति क्विंटल मिला। ${payload.alternative.date}, ${payload.alternative.source}.`
           : `No saved price was found in ${payload.market?.name ?? "that mandi"}. ${payload.alternative.name} has ₹${formatPrice(payload.alternative.price)} per quintal. ${payload.alternative.date}, ${payload.alternative.source}.`
       }
+      const market = payload.market?.name
       return language === "hi"
-        ? `${payload.market?.name ?? "इस मंडी"} में इस फसल का सहेजा भाव नहीं मिला।`
-        : `No saved price was found for this crop in ${payload.market?.name ?? "that mandi"}.`
+        ? `${market ? `${market} मंडी में` : "इस मंडी में"} इस फसल की माँगी गई तारीख का भाव उपलब्ध नहीं है।`
+        : `No price is available for this crop and requested date${market ? ` in ${market} mandi` : ""}.`
     }
     return language === "hi"
       ? "भाव नहीं मिल पाया। फसल और मंडी का नाम फिर से बताएं।"
@@ -216,7 +233,17 @@ function App() {
         speak(answerRef.current || t.ask)
         return
       }
-      if (!payload.price || !payload.crop || !payload.market) {
+      const prices = payload.prices ?? []
+      const primaryPrice = payload.price ?? prices[0]
+      const primaryMarket = payload.market ?? (primaryPrice
+        ? {
+            id: primaryPrice.marketId,
+            name: primaryPrice.market,
+            state: primaryPrice.state,
+            district: primaryPrice.district,
+          }
+        : undefined)
+      if (!primaryPrice || !payload.crop || !primaryMarket) {
         const message = language === "hi"
           ? "कृपया एक फसल और मंडी का नाम बताएं।"
           : "Please ask for one crop in a named mandi."
@@ -225,26 +252,29 @@ function App() {
         return
       }
 
-      setResult(payload)
-      const cropName = t.crops[payload.crop.id as keyof typeof t.crops] ?? payload.crop.name
-      const amount = payload.intent === "yesterday_price"
-        ? payload.price.yesterday ?? payload.price.today
-        : payload.price.today
-      let reply = payload.intent === "yesterday_price"
-        ? t.yesterdayReply(cropName, payload.price.market, formatPrice(amount))
-        : t.todayReply(cropName, payload.price.market, formatPrice(amount))
-      if (payload.intent === "price_fallback" && payload.requestedMarket) {
-        reply = language === "hi"
-          ? `${payload.requestedMarket.name} में ${cropName} का सहेजा भाव नहीं मिला। ${payload.price.market} मंडी में ${formatPrice(amount)} रुपये प्रति क्विंटल है।`
-          : `No saved ${cropName} price was found in ${payload.requestedMarket.name}. ${payload.price.market} mandi has ${formatPrice(amount)} rupees per quintal.`
+      const normalizedPayload: QueryReply = {
+        ...payload,
+        price: primaryPrice,
+        prices: prices.length ? prices : [primaryPrice],
+        market: primaryMarket,
       }
-      const date = payload.price.arrival_date ?? payload.price.date
-      const metadata = [
-        date ? formatSourceDate(date, language) : "",
-        payload.price.source,
-        payload.price.isStale && date ? t.stale(formatSourceDate(date, language)) : "",
-      ].filter(Boolean).join(". ")
-      speak([reply, metadata].filter(Boolean).join(" "))
+      setResult(normalizedPayload)
+      const cropName = t.crops[payload.crop.id as keyof typeof t.crops] ?? payload.crop.name
+      const spokenRows = (normalizedPayload.prices ?? [primaryPrice]).slice(0, 3)
+      const reply = spokenRows.map((entry) => {
+        const amount = formatPrice(entry.today)
+        const sentence = payload.intent === "yesterday_price"
+          ? t.yesterdayReply(cropName, entry.market, amount)
+          : t.todayReply(cropName, entry.market, amount)
+        const date = entry.arrival_date ?? entry.date
+        const metadata = [
+          date ? formatSourceDate(date, language) : "",
+          entry.source,
+          entry.isStale && date ? t.stale(formatSourceDate(date, language)) : "",
+        ].filter(Boolean).join(". ")
+        return [sentence, metadata].filter(Boolean).join(" ")
+      }).join(" ")
+      speak(reply)
     } catch {
       const message = language === "hi"
         ? "भाव अभी नहीं मिल पाया। इंटरनेट जाँचकर फिर कोशिश करें।"
@@ -335,9 +365,7 @@ function App() {
   const resultPrice = result?.price
   const resultCrop = result?.crop
   const resultMarket = result?.market
-  const resultAmount = result?.intent === "yesterday_price"
-    ? resultPrice?.yesterday ?? resultPrice?.today
-    : resultPrice?.today
+  const resultAmount = resultPrice?.today
 
   return (
     <main className="app-shell">
@@ -391,7 +419,7 @@ function App() {
           <p>
             {language === "hi"
               ? "फसल और मंडी का नाम बोलें या लिखें।"
-              : "Say or type the crop and mandi name to get its saved price."}
+                : "Say or type the crop and mandi name to find its latest verified price."}
           </p>
         </motion.section>
 
@@ -443,12 +471,18 @@ function App() {
                 <div className="crop-title">
                   <span className="crop-emoji">{resultCrop.emoji}</span>
                   <span>
-                    <small>{resultMarket.name} · {t.market}</small>
+                    <small>
+                      {resultMarket.name} · {t.market}
+                      {[resultMarket.district, resultMarket.state].filter(Boolean).length
+                        ? ` · ${[resultMarket.district, resultMarket.state].filter(Boolean).join(", ")}`
+                        : ""}
+                    </small>
                     <strong>{t.crops[resultCrop.id as keyof typeof t.crops] ?? resultCrop.name}</strong>
                   </span>
                 </div>
                 <span className="today-tag">{result.intent === "yesterday_price" ? t.yesterday : t.today}</span>
               </div>
+              {result.scopeLabel && <p className="source-notice">{result.scopeLabel}</p>}
               <div className="price-number-row">
                 <strong className="price-number" key={resultAmount}>
                   ₹<PriceCounter value={resultAmount} />
@@ -512,6 +546,26 @@ function App() {
                   </button>
                 )}
               </div>
+              {(result.prices?.length ?? 0) > 1 && (
+                <div className="comparison-list" aria-label="Mandi price comparison">
+                  <h3>{language === "hi" ? "अन्य मंडियों के भाव" : "Compare mandi prices"}</h3>
+                  {result.prices?.map((entry) => (
+                    <div className="comparison-row" key={`${entry.marketId}-${entry.date}`}>
+                      <span>
+                        <strong>{entry.market}</strong>
+                        <small>
+                          {[entry.district, entry.state].filter(Boolean).join(", ")}
+                          {entry.arrival_date || entry.date
+                            ? ` · ${formatSourceDate(entry.arrival_date ?? entry.date ?? "", language)}`
+                            : ""}
+                        </small>
+                        <small>{entry.source}</small>
+                      </span>
+                      <strong>₹{formatPrice(entry.today)} <small>/ qtl</small></strong>
+                    </div>
+                  ))}
+                </div>
+              )}
             </motion.section>
           )}
         </AnimatePresence>
