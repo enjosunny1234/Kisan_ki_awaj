@@ -71,6 +71,20 @@ function formatPrice(value: number) {
   return new Intl.NumberFormat("en-IN").format(value)
 }
 
+function isDemoPrice(source: string) {
+  return source === "Sample data" || source.startsWith("Demo sample")
+}
+
+const demoDataLabels: Record<LanguageKey, string> = {
+  hi: "डेमो नमूना — असली मंडी भाव नहीं",
+  en: "Demo sample — not a real mandi price",
+  pa: "ਡੈਮੋ ਨਮੂਨਾ — ਅਸਲ ਮੰਡੀ ਭਾਅ ਨਹੀਂ",
+  mr: "डेमो नमुना — प्रत्यक्ष बाजारभाव नाही",
+  bn: "ডেমো নমুনা — আসল মাণ্ডির দাম নয়",
+  ta: "செயல்விளக்க மாதிரி — உண்மையான சந்தை விலை அல்ல",
+  te: "డెమో నమూనా — నిజమైన మార్కెట్ ధర కాదు",
+}
+
 function formatSourceDate(date: string, language: LanguageKey) {
   const [year, month, day] = date.split("-").map(Number)
   return new Intl.DateTimeFormat(languages[language].speech, {
@@ -267,9 +281,12 @@ function App() {
           ? t.yesterdayReply(cropName, entry.market, amount)
           : t.todayReply(cropName, entry.market, amount)
         const date = entry.arrival_date ?? entry.date
+        const demo = isDemoPrice(entry.source)
         const metadata = [
-          date ? formatSourceDate(date, language) : "",
-          entry.source,
+          date
+            ? `${formatSourceDate(date, language)}${demo ? `, ${language === "hi" ? "डेमो तारीख" : "demo date"}` : ""}`
+            : "",
+          demo ? demoDataLabels[language] : entry.source,
           entry.isStale && date ? t.stale(formatSourceDate(date, language)) : "",
         ].filter(Boolean).join(". ")
         return [sentence, metadata].filter(Boolean).join(" ")
@@ -495,11 +512,16 @@ function App() {
                   : resultPrice.date
                     ? formatSourceDate(resultPrice.date, language)
                     : ""}
-                {resultPrice.source ? ` · ${resultPrice.source}` : ""}
+                {isDemoPrice(resultPrice.source) && (resultPrice.arrival_date || resultPrice.date)
+                  ? ` · ${language === "hi" ? "डेमो तारीख" : "demo date"}`
+                  : ""}
+                {resultPrice.source
+                  ? ` · ${isDemoPrice(resultPrice.source) ? demoDataLabels[language] : resultPrice.source}`
+                  : ""}
                 {resultPrice.isStale && resultPrice.date ? ` · ${t.stale(formatSourceDate(resultPrice.date, language))}` : ""}
               </div>
-              {resultPrice.source === "Sample data" && (
-                <span className="sample-badge">{language === "hi" ? "नमूना डेटा" : "Sample data"}</span>
+              {isDemoPrice(resultPrice.source) && (
+                <span className="sample-badge">{demoDataLabels[language]}</span>
               )}
               {resultPrice.change !== null && (
                 <div className={`change-pill ${resultPrice.change >= 0 ? "up" : "down"}`}>
@@ -559,7 +581,7 @@ function App() {
                             ? ` · ${formatSourceDate(entry.arrival_date ?? entry.date ?? "", language)}`
                             : ""}
                         </small>
-                        <small>{entry.source}</small>
+                        <small>{isDemoPrice(entry.source) ? demoDataLabels[language] : entry.source}</small>
                       </span>
                       <strong>₹{formatPrice(entry.today)} <small>/ qtl</small></strong>
                     </div>

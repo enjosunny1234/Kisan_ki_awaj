@@ -139,7 +139,7 @@ export function mergeSyncedMandis(database) {
       row.marketKey,
       row.state,
       row.district,
-      row.mandi,
+      known?.mandi ?? row.mandi,
       known?.latitude ?? null,
       known?.longitude ?? null,
     ).changes

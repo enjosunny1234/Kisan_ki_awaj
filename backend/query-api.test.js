@@ -145,9 +145,20 @@ test("price queries use saved live snapshots, location context, and state compar
   const unavailableResult = await unavailableResponse.json()
   config.apiKey = originalApiKey
   config.resourceId = originalResourceId
-  assert.equal(unavailableResponse.status, 503)
-  assert.equal(unavailableResult.code, "LIVE_DATA_UNAVAILABLE")
-  assert.equal("price" in unavailableResult, false)
+  assert.equal(unavailableResponse.status, 200)
+  assert.equal(unavailableResult.price.source, "Demo sample only (not real market data)")
+  assert.ok(unavailableResult.price.today > 0)
+
+  const cropOnlyResponse = await fetch(`${base}/api/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "wheat price" }),
+  })
+  const cropOnlyResult = await cropOnlyResponse.json()
+  assert.equal(cropOnlyResponse.status, 200)
+  assert.equal(cropOnlyResult.intent, "price_comparison")
+  assert.ok(cropOnlyResult.prices.length > 1)
+  assert.ok(cropOnlyResult.prices.some((price) => price.source.startsWith("Demo sample")))
 })
 
 test("query API fetches and persists a live provider result when SQLite has no matching row", async (t) => {
@@ -157,10 +168,9 @@ test("query API fetches and persists a live provider result when SQLite has no m
     const url = new URL(input)
     if (url.hostname === "api.data.gov.in") {
       providerCalls.push(url)
-      return {
-        ok: true,
-        json: async () => ({
-          records: [{
+      const commodity = url.searchParams.get("filters[commodity]")
+      const records = commodity === "Onion"
+        ? [{
             state: "Uttar Pradesh",
             district: "Budaun",
             market: "Budaun",
@@ -169,8 +179,30 @@ test("query API fetches and persists a live provider result when SQLite has no m
             min_price: "1200",
             max_price: "1500",
             modal_price: "1350",
-          }],
-          total: 1,
+          }]
+        : [
+            {
+              state: "Uttar Pradesh",
+              district: "Budaun",
+              market: "Budaun",
+              commodity: "Wheat",
+              arrival_date: indiaDate().split("-").reverse().join("/"),
+              modal_price: "2520",
+            },
+            {
+              state: "Uttar Pradesh",
+              district: "Bareilly",
+              market: "Bareilly",
+              commodity: "Wheat",
+              arrival_date: indiaDate().split("-").reverse().join("/"),
+              modal_price: "2560",
+            },
+          ]
+      return {
+        ok: true,
+        json: async () => ({
+          records,
+          total: records.length,
         }),
       }
     }
@@ -203,5 +235,18 @@ test("query API fetches and persists a live provider result when SQLite has no m
   assert.equal(providerCalls.length, 1)
   assert.equal(providerCalls[0].searchParams.get("filters[commodity]"), "Onion")
   assert.equal(providerCalls[0].searchParams.get("filters[market]"), "Budaun")
-  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE crop_id = 'onion'").get().count, 1)
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) AS count FROM mandi_prices
+    WHERE crop_id = 'onion' AND source = 'Agmarknet via data.gov.in'
+  `).get().count, 1)
+
+  const cropOnlyResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "wheat price" }),
+  })
+  const cropOnlyResult = await cropOnlyResponse.json()
+  assert.equal(cropOnlyResponse.status, 200)
+  assert.equal(cropOnlyResult.intent, "price_comparison")
+  assert.ok(cropOnlyResult.prices.length > 1)
 })

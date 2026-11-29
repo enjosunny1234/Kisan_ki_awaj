@@ -1,8 +1,22 @@
 import { db } from "./database.js"
 import { config } from "./config.js"
-import { fetchMandiPrices } from "./data-source.js"
-import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import { fetchMandiPrices, getSampleDataset } from "./data-source.js"
+import { mandiDirectory, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import { triggerPriceAlerts } from "./market-services.js"
+
+const demoSource = "Demo sample only (not real market data)"
+const demoBasePrices = {
+  wheat: 2500,
+  rice: 2300,
+  mustard: 5800,
+  sugarcane: 350,
+  potato: 1400,
+  onion: 1800,
+  tomato: 2200,
+  maize: 2100,
+  gram: 5600,
+  bajra: 2400,
+}
 
 export function saveMandiPriceRows(database, rows) {
   const insertPrice = database.prepare(`
@@ -30,6 +44,54 @@ export function saveMandiPriceRows(database, rows) {
   })(rows)
 }
 
+export function seedDemoPrices(database = db, today = indiaDate()) {
+  const insertPrice = database.prepare(`
+    INSERT OR IGNORE INTO mandi_prices (
+      date, state, district, market, market_key, commodity, crop_id,
+      min_price, max_price, modal_price, arrival_date, source
+    ) VALUES (
+      @date, @state, @district, @market, @marketKey, @commodity, @cropId,
+      @minPrice, @maxPrice, @modalPrice, @arrivalDate, @source
+    )
+  `)
+  const crops = getSampleDataset().crops
+  const marketNameCounts = new Map()
+  for (const market of mandiDirectory) {
+    const key = `${market.state}|${market.mandi}`
+    marketNameCounts.set(key, (marketNameCounts.get(key) ?? 0) + 1)
+  }
+  const rows = mandiDirectory.flatMap((market, marketIndex) => crops.flatMap((crop, cropIndex) => (
+    Array.from({ length: 7 }, (_, daysAgo) => {
+      const date = new Date(`${today}T00:00:00.000Z`)
+      date.setUTCDate(date.getUTCDate() - daysAgo)
+      const isoDate = date.toISOString().slice(0, 10)
+      const marketOffset = (marketIndex % 9 - 4) * 10
+      const trendOffset = (6 - daysAgo) * 3
+      const modalPrice = demoBasePrices[crop.id] + marketOffset + trendOffset + cropIndex * 2
+      return {
+        date: isoDate,
+        state: market.state,
+        district: market.district,
+        market: marketNameCounts.get(`${market.state}|${market.mandi}`) > 1
+          ? `${market.mandi} (${market.district})`
+          : market.mandi,
+        marketKey: market.marketKey,
+        commodity: crop.name,
+        cropId: crop.id,
+        minPrice: modalPrice - 20,
+        maxPrice: modalPrice + 20,
+        modalPrice,
+        arrivalDate: isoDate,
+        source: demoSource,
+      }
+    })
+  )))
+  return database.transaction((priceRows) => priceRows.reduce(
+    (count, row) => count + insertPrice.run(row).changes,
+    0,
+  ))(rows)
+}
+
 export function indiaDate() {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -50,10 +112,14 @@ export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiP
   const startedAt = new Date().toISOString()
   let rowsAdded = 0
   let triggeredAlerts = []
+  let sampleRowsAdded = 0
   const errors = []
 
   seedMandiDirectory(database)
-  database.prepare("DELETE FROM mandi_prices WHERE source = 'Sample data'").run()
+  database.prepare(`
+    DELETE FROM mandi_prices
+    WHERE source = 'Sample data' OR source LIKE 'Demo sample%'
+  `).run()
   try {
     const rows = await fetchPrices({ apiKey: config.apiKey, resourceId: config.resourceId })
     if (rows.length) rowsAdded = saveMandiPriceRows(database, rows)
@@ -68,6 +134,11 @@ export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiP
   } catch (error) {
     errors.push(redactedError(error))
   }
+  const liveRows = database.prepare(`
+    SELECT COUNT(*) AS count FROM mandi_prices
+    WHERE source != 'Sample data' AND source NOT LIKE 'Demo sample%'
+  `).get().count
+  if (liveRows === 0) sampleRowsAdded = seedDemoPrices(database, indiaDate())
   mergeSyncedMandis(database)
   triggeredAlerts = triggerPriceAlerts(database)
 
@@ -78,8 +149,8 @@ export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiP
     completedAt,
     status,
     rowsAdded,
-    sampleRowsAdded: 0,
-    sampleFallbackUsed: false,
+    sampleRowsAdded,
+    sampleFallbackUsed: sampleRowsAdded > 0,
     errors,
     triggeredAlerts: triggeredAlerts ?? [],
   }

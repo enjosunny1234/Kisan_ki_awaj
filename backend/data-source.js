@@ -229,9 +229,7 @@ export async function fetchMandiPricesForQuery({
   state,
   district,
 }) {
-  if (!crop || (!market && !state)) {
-    throw new Error("A crop and either a mandi or state are required for a live market query.")
-  }
+  if (!crop) throw new Error("A crop is required for a live market query.")
   const records = await fetchApiRecords({
     apiKey,
     resourceId,

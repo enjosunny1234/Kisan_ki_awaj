@@ -11,8 +11,9 @@ import {
   rankPrices,
 } from "./market-services.js"
 import { listFolderPrices } from "./folder-prices.js"
-import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import { mandiDirectory, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import { indiaDate, syncMandiPrices } from "./sync.js"
+import { getSampleDataset } from "./data-source.js"
 
 function makeDb() {
   const db = new Database(":memory:")
@@ -212,20 +213,27 @@ test("saved alerts can be deleted and trigger when a sync inserts a crossing pri
   db.close()
 })
 
-test("a failed sync never invents or inserts sample prices", async () => {
+test("a failed sync seeds only clearly labeled demo prices for the demo experience", async () => {
   const db = makeDb()
+  const alert = createPriceAlert(db, {
+    cropId: "wheat", crop: "Wheat", marketKey: "budaun", mandi: "Budaun",
+    targetPrice: 1, direction: "above",
+  })
   const result = await syncMandiPrices({
     database: db,
     fetchPrices: async () => {
       throw new Error("Missing API key")
     },
   })
-  const rows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
+  const rows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source LIKE 'Demo sample%'").get().count
   const allRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count
   assert.equal(result.status, "error")
-  assert.equal(result.sampleFallbackUsed, false)
-  assert.equal(result.sampleRowsAdded, 0)
-  assert.equal(rows, 0)
-  assert.equal(allRows, 0)
+  assert.equal(result.sampleFallbackUsed, true)
+  assert.equal(rows, mandiDirectory.length * getSampleDataset().crops.length * 7)
+  assert.equal(result.sampleRowsAdded, rows)
+  assert.equal(allRows, rows)
+  assert.equal(db.prepare("SELECT COUNT(DISTINCT date) AS count FROM mandi_prices").get().count, 7)
+  assert.equal(db.prepare("SELECT COUNT(DISTINCT market_key) AS count FROM mandi_prices").get().count, mandiDirectory.length)
+  assert.equal(db.prepare("SELECT status FROM price_alerts WHERE id = ?").get(alert.id).status, "active")
   db.close()
 })

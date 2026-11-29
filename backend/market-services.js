@@ -199,7 +199,8 @@ export function triggerPriceAlerts(db, triggeredAt = new Date().toISOString()) {
   const active = db.prepare("SELECT * FROM price_alerts WHERE status = 'active'").all()
   const latest = db.prepare(`
     SELECT modal_price, date, arrival_date, source FROM mandi_prices
-    WHERE crop_id = ? AND market_key = ? AND date >= ? AND source != 'Sample data'
+    WHERE crop_id = ? AND market_key = ? AND date >= ?
+      AND source != 'Sample data' AND source NOT LIKE 'Demo sample%'
     ORDER BY date DESC LIMIT 1
   `)
   const trigger = db.prepare(`

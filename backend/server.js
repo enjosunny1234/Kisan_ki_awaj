@@ -33,7 +33,7 @@ import {
   toPublicPrice,
 } from "./market-services.js"
 import { compareCropPrices, readPrice } from "./prices.js"
-import { indiaDate, saveMandiPriceRows, syncMandiPrices } from "./sync.js"
+import { indiaDate, saveMandiPriceRows, seedDemoPrices, syncMandiPrices } from "./sync.js"
 
 const app = express()
 const dataset = getSampleDataset()
@@ -267,10 +267,12 @@ app.get("/api/status", (_request, response) => {
     FROM sync_log ORDER BY id DESC LIMIT 1
   `).get()
   const samplePriceRows = db.prepare(`
-    SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'
+    SELECT COUNT(*) AS count FROM mandi_prices
+    WHERE source = 'Sample data' OR source LIKE 'Demo sample%'
   `).get().count
   const livePriceRows = db.prepare(`
-    SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'
+    SELECT COUNT(*) AS count FROM mandi_prices
+    WHERE source != 'Sample data' AND source NOT LIKE 'Demo sample%'
   `).get().count
   return response.json({
     mandiCount: db.prepare("SELECT COUNT(*) AS count FROM mandi_locations").get().count,
@@ -452,16 +454,20 @@ function savedQuoteRows({ cropId, market, state, district, requestedDate, today 
   }
   return db.prepare(`
     SELECT * FROM mandi_prices WHERE ${conditions.join(" AND ")}
-    ORDER BY date DESC, market ASC
+    ORDER BY CASE WHEN source LIKE 'Demo sample%' THEN 1 ELSE 0 END, date DESC, market ASC
   `).all(...values)
 }
 
 function quoteFromRow(row, today) {
   const historyCutoff = new Date(`${row.date}T00:00:00.000Z`)
   historyCutoff.setUTCDate(historyCutoff.getUTCDate() - 6)
+  const demo = row.source.startsWith("Demo sample")
+  const sourceCondition = demo
+    ? "source LIKE 'Demo sample%'"
+    : "source != 'Sample data' AND source NOT LIKE 'Demo sample%'"
   const history = db.prepare(`
     SELECT * FROM mandi_prices
-    WHERE crop_id = ? AND market_key = ? AND date >= ? AND date <= ? AND source != 'Sample data'
+    WHERE crop_id = ? AND market_key = ? AND date >= ? AND date <= ? AND ${sourceCondition}
     ORDER BY date DESC LIMIT 7
   `).all(row.crop_id, row.market_key, historyCutoff.toISOString().slice(0, 10), row.date)
   const previous = history[1] ?? null
@@ -487,31 +493,34 @@ async function findLiveQuotes({ crop, market, state, district, requestedDate, to
     requestedDate,
     today,
   })
-  if (!rows.length) {
-    if (!config.apiKey || !config.resourceId) {
-      return { unavailable: true, rows: [] }
+  const hasLiveRows = () => rows.some((row) => (
+    row.source !== "Sample data" && !row.source.startsWith("Demo sample")
+  ))
+  if (!rows.length || (!hasLiveRows() && config.apiKey && config.resourceId)) {
+    if (config.apiKey && config.resourceId) {
+      try {
+        const fetched = await fetchMandiPricesForQuery({
+          apiKey: config.apiKey,
+          resourceId: config.resourceId,
+          crop,
+          market: market?.name,
+          state: market?.state ?? state,
+          district: market?.district ?? district,
+        })
+        if (fetched.length) {
+          saveMandiPriceRows(db, fetched)
+          mergeSyncedMandis(db)
+          clearCache()
+          rows = savedQuoteRows({ cropId: crop.id, market, state, district, requestedDate, today })
+        }
+      } catch (error) {
+        console.error("[mandi-query] Provider lookup failed; using labeled demo data:", error instanceof Error ? error.message : error)
+      }
     }
-    const fetched = await fetchMandiPricesForQuery({
-      apiKey: config.apiKey,
-      resourceId: config.resourceId,
-      crop,
-      market: market?.name,
-      state: market?.state ?? state,
-      district: market?.district ?? district,
-    })
-    if (fetched.length) {
-      saveMandiPriceRows(db, fetched)
-      mergeSyncedMandis(db)
-      clearCache()
+    if (!rows.length) seedDemoPrices(db, today)
+    if (!hasLiveRows()) {
+      rows = savedQuoteRows({ cropId: crop.id, market, state, district, requestedDate, today })
     }
-    rows = savedQuoteRows({
-      cropId: crop.id,
-      market,
-      state,
-      district,
-      requestedDate,
-      today,
-    })
   }
   const seen = new Set()
   return {
@@ -708,6 +717,42 @@ app.post("/api/query", async (request, response) => {
   }
   if (!market && parsed.localQuery) {
     return response.status(400).json({ error: "Tell me your mandi or use the location button first.", code: "LOCATION_REQUIRED" })
+  }
+  if (!market && !queryState && ["price_lookup", "yesterday_price", "trend"].includes(parsed.intent)) {
+    if (!crop) {
+      return response.status(400).json({
+        error: "Name a crop to look up its prices across mandis.",
+        code: "UNKNOWN_CROP",
+      })
+    }
+    try {
+      const found = await findLiveQuotes({ crop, market: null, today, requestedDate })
+      if (found.unavailable) {
+        return response.status(503).json({
+          error: "Live market data is not configured or is temporarily unavailable.",
+          code: "LIVE_DATA_UNAVAILABLE",
+        })
+      }
+      if (!found.rows.length) {
+        return response.status(404).json({
+          error: "No mandi price was found for that crop and date.",
+          code: parsed.intent === "yesterday_price" ? "NO_YESTERDAY" : "NO_PRICE",
+        })
+      }
+      return response.json({
+        intent: "price_comparison",
+        scopeLabel: "Recent prices across mandis",
+        crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
+        requestedDate,
+        prices: found.rows.slice(0, 20),
+      })
+    } catch (error) {
+      console.error("[mandi-query] Live multi-mandi lookup failed:", error instanceof Error ? error.message : error)
+      return response.status(503).json({
+        error: "Live market data is temporarily unavailable. Please try again.",
+        code: "LIVE_DATA_UNAVAILABLE",
+      })
+    }
   }
   if (!market) return response.status(404).json({ error: "Choose your mandi or name one with saved data.", code: "UNKNOWN_MANDI" })
   if (!crop && ["help", "price_lookup"].includes(parsed.intent)) {

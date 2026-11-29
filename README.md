@@ -6,6 +6,7 @@ A mobile-first, voice-first mandi price assistant for farmers. Speech recognitio
 
 - Animated frosted Mandi File, language selection, speech and typed queries.
 - data.gov.in Agmarknet price sync for the ten supported crops across the twelve states in the mandi directory.
+- Clearly labeled demo prices when no live price records are available, so voice and text queries can still be demonstrated without presenting them as real market rates.
 - SQLite snapshots with a unique daily market/crop key, 90-day retention, and a seven-snapshot price trend.
 - Yesterday and seven-day answers are read only from saved SQLite snapshots.
 - Persistent above/below price alerts with voice confirmation, active alert chips, and triggered-alert banners/notifications.
@@ -51,7 +52,7 @@ Start the app:
 npm run dev
 ```
 
-Open the Vite URL (normally `http://localhost:5173`). The Vite server proxies `/api` requests to Express on port `3000`. The mandi directory is seeded independently of price data. A failed sync does not create prices; a price question without a saved live snapshot is looked up against data.gov.in when credentials are configured.
+Open the Vite URL (normally `http://localhost:5173`). The Vite server proxies `/api` requests to Express on port `3000`. The mandi directory is seeded independently of price data. If a live quote cannot be loaded, the app uses clearly labeled demo values for testing and demonstration; they are not actual mandi prices.
 
 The first sync is attempted automatically at backend startup. To run it manually, use either the hidden admin page at `http://localhost:5173/admin` and enter `ADMIN_SYNC_SECRET`, or:
 
@@ -64,7 +65,7 @@ The endpoint returns its status, rows added, and any errors. Sync results are al
 
 ## Deploy to Vercel
 
-Import this repository into Vercel and keep the detected build command (`npm run build`) and output directory (`dist`). The `vercel.json` routes `/api/*` to the Express serverless function and sends frontend routes to the Vite app. No separate Node server or cron job runs in Vercel; its SQLite database is temporary per function instance, so saved prices and alerts are not persistent there. No sample prices are used when saved data is absent.
+Import this repository into Vercel and keep the detected build command (`npm run build`) and output directory (`dist`). The `vercel.json` routes `/api/*` to the Express serverless function and sends frontend routes to the Vite app. No separate Node server or cron job runs in Vercel; its SQLite database is temporary per function instance, so saved prices and alerts are not persistent there. If live records are unavailable, clearly labeled demo prices may be generated for that function instance.
 
 Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables to enable on-demand live queries. The serverless SQLite database is temporary per function instance, so Vercel does not provide durable snapshots, alerts, or scheduled sync. Browser speech recognition requires microphone permission and a secure HTTPS deployment; use the language selector to choose the language you are speaking.
 
@@ -100,7 +101,7 @@ Price records include `arrival_date`, `source`, and `isStale`, along with the so
 
 ## Fallback behavior
 
-Price answers are never generated or estimated. They come from saved live SQLite snapshots or a filtered on-demand request to the configured data.gov.in Agmarknet resource. Valid provider records are normalized and saved with their actual arrival date, source, and min/max/modal prices. If credentials are absent, the provider is unavailable, or no matching record exists, the API returns a clear unavailable/no-price response; it does not create sample or synthetic prices. A startup cleanup removes any legacy rows labeled `Sample data`.
+Live answers come only from saved SQLite snapshots or a filtered request to the configured data.gov.in Agmarknet resource. Valid provider records are normalized and saved with their actual arrival date, source, and min/max/modal prices. If no live quote can be loaded, deterministic demo values are stored and returned with the source `Demo sample only (not real market data)`. The UI and spoken answer explicitly identify these as demo data; the displayed demo dates are not actual arrival dates. A startup cleanup removes legacy rows labeled `Sample data`.
 
 If there is no saved quote for a crop/mandi, the API reports that no saved price is available. If fewer than two daily snapshots exist, yesterday's price is explicitly reported as not saved yet. The `backend/data/prices.json` file contains crop names and aliases only. The sync job retains 90 days of source snapshots.
 
