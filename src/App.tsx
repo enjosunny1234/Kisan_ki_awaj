@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion"
-import { ArrowDown, ArrowUp, Bell, Cloud, Languages, Leaf, MapPin, Mic, RefreshCw, Send, Volume2, Wheat, X } from "lucide-react"
+import { ArrowDown, ArrowUp, Bell, Cloud, Languages, Leaf, MapPin, Mic, RefreshCw, Send, Trash2, Volume2, Wheat, X } from "lucide-react"
 import { FrostedFolderLookbook, type FolderSheet } from "@/components/ui/frosted-folder-lookbook"
+import GlyphSwell from "@/components/ui/glyph-swell"
 import InteractiveFarmBackground from "@/components/ui/interactive-farm-background"
 import { languages, type LanguageKey } from "@/lib/languages"
 import "./App.css"
@@ -9,6 +10,7 @@ import "./App.css"
 type Price = {
   cropId: string
   crop: string
+  commodity?: string
   emoji: string
   marketId: string
   market: string
@@ -17,7 +19,9 @@ type Price = {
   yesterdayDate: string | null
   yesterdayIsStale: boolean | null
   change: number | null
+  changePercent?: number | null
   trend: number[]
+  history?: Array<{ date: string; arrival_date: string; modal_price: number; source: string }>
   date: string | null
   source: string
   isStale: boolean
@@ -25,19 +29,44 @@ type Price = {
   max_price: number | null
   modal_price: number
   arrival_date: string | null
+  unit?: string
+  distanceKm?: number | null
 }
 
 type QueryReply = {
-  intent: "today" | "yesterday" | "best" | "alert"
+  intent: string
   threshold: number | null
-  price: Price
-  bestMarket: Price
-  crop: { id: string; name: string; emoji: string }
-  market: { id: string; name: string }
+  price?: Price
+  bestMarket?: Price | null
+  crop?: { id: string; name: string; emoji: string }
+  market?: { id: string; name: string }
+  direction?: "above" | "below"
+  alerts?: PriceAlert[]
+  ranking?: { rows: Price[]; top: Price[]; bottom: Price[] }
 }
 type ApiError = { error: string; code?: string }
 
-type PriceAlert = { id: string; cropId: string; crop: string; market: string; threshold: number }
+type PriceAlert = {
+  id: number
+  crop_id: string
+  crop: string
+  market_key: string
+  mandi: string
+  target_price: number
+  direction: "above" | "below"
+  status: "active" | "triggered" | "deleted"
+  created_at: string
+  triggered_at: string | null
+  modal_price?: number | null
+  date?: string | null
+  arrival_date?: string | null
+  source?: string | null
+  isStale?: boolean
+  triggered_price?: number | null
+  triggered_date?: string | null
+  triggered_arrival_date?: string | null
+  triggered_source?: string | null
+}
 type RecognitionResult = { isFinal: boolean; 0: { transcript: string } }
 type RecognitionEvent = { resultIndex: number; results: ArrayLike<RecognitionResult> }
 type Recognition = {
@@ -51,8 +80,18 @@ type Recognition = {
   start: () => void
   stop: () => void
 }
-type MandiLocation = { id: string; name: string; latitude: number; longitude: number }
-type ReverseGeocodeResponse = { address?: { state?: string } }
+type MandiLocation = {
+  marketId: string
+  mandi: string
+  state: string
+  district: string
+  latitude: number | null
+  longitude: number | null
+  date: string
+  arrival_date: string
+  source: string
+  isStale: boolean
+}
 
 declare global {
   interface Window {
@@ -62,32 +101,114 @@ declare global {
 }
 
 const languageKeys = Object.keys(languages) as LanguageKey[]
-const mandiLocations: MandiLocation[] = [
-  { id: "budaun", name: "Budaun", latitude: 28.0337, longitude: 79.1205 },
-  { id: "bareilly", name: "Bareilly", latitude: 28.367, longitude: 79.4304 },
-  { id: "agra", name: "Agra", latitude: 27.1767, longitude: 78.0081 },
-  { id: "lucknow", name: "Lucknow", latitude: 26.8467, longitude: 80.9462 },
-  { id: "kanpur", name: "Kanpur", latitude: 26.4499, longitude: 80.3319 },
-  { id: "meerut", name: "Meerut", latitude: 28.9845, longitude: 77.7064 },
-  { id: "aligarh", name: "Aligarh", latitude: 27.8974, longitude: 78.088 },
-  { id: "moradabad", name: "Moradabad", latitude: 28.8386, longitude: 78.7733 },
-]
-const languageByState: Record<string, LanguageKey> = {
-  "uttar pradesh": "hi",
-  bihar: "hi",
-  delhi: "hi",
-  haryana: "hi",
-  "himachal pradesh": "hi",
-  jharkhand: "hi",
-  "madhya pradesh": "hi",
-  rajasthan: "hi",
-  uttarakhand: "hi",
-  punjab: "pa",
-  maharashtra: "mr",
-  "west bengal": "bn",
-  "tamil nadu": "ta",
-  telangana: "te",
-  "andhra pradesh": "te",
+type FeatureText = {
+  confirm: (crop: string, price: string, direction: "above" | "below") => string
+  yes: string
+  no: string
+  directionAbove: string
+  directionBelow: string
+  noAlerts: string
+  locationSecure: string
+  locationTimeout: string
+  locationUnavailable: string
+  locationPrivacy: string
+  selectState: string
+  selectDistrict: string
+  selectMarket: string
+  changeMarket: string
+  currentMarket: string
+  triggered: (crop: string, market: string, price: string) => string
+  noNearby: string
+}
+const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
+  hi: {
+    confirm: (crop: string, price: string, direction: "above" | "below") => `${crop} का अलर्ट ${price} रुपये ${direction === "above" ? "या उससे ऊपर" : "से नीचे"} पर लगाऊँ? हाँ या ना।`,
+    yes: "हाँ, अलर्ट लगाएँ", no: "नहीं", directionAbove: "से ऊपर", directionBelow: "से नीचे",
+    noAlerts: "कोई सक्रिय अलर्ट नहीं है।", locationSecure: "लोकेशन के लिए HTTPS या localhost खोलें।",
+    locationTimeout: "लोकेशन मिलने में समय लगा। GPS जाँचकर फिर कोशिश करें।",
+    locationUnavailable: "इस जगह का ताज़ा सहेजा हुआ भाव नहीं मिला।",
+    locationPrivacy: "लोकेशन केवल इस डिवाइस पर रहती है और पास के सहेजे भाव खोजने में काम आती है।",
+    selectState: "राज्य चुनें", selectDistrict: "ज़िला चुनें", selectMarket: "मंडी चुनें",
+    changeMarket: "मंडी बदलें", currentMarket: "आपकी मंडी",
+    triggered: (crop: string, market: string, price: string) => `${market} में ${crop} का भाव ${price} रुपये हो गया है।`,
+    noNearby: "पास की मंडियों के ताज़ा सहेजे भाव नहीं मिले।",
+  },
+  en: {
+    confirm: (crop: string, price: string, direction: "above" | "below") => `Set an alert for ${crop} at ${price} rupees ${direction === "above" ? "or above" : "or below"}? Yes or no.`,
+    yes: "Yes, set alert", no: "No", directionAbove: "or above", directionBelow: "or below",
+    noAlerts: "There are no active alerts.", locationSecure: "Location needs HTTPS or localhost.",
+    locationTimeout: "Location timed out. Check GPS and try again.",
+    locationUnavailable: "No recent saved price is available for this location.",
+    locationPrivacy: "Your location stays on this device and is used to find nearby saved prices.",
+    selectState: "Select state", selectDistrict: "Select district", selectMarket: "Select mandi",
+    changeMarket: "Change mandi", currentMarket: "Your mandi",
+    triggered: (crop: string, market: string, price: string) => `${crop} in ${market} has reached ${price} rupees.`,
+    noNearby: "No recent saved prices were found for nearby mandis.",
+  },
+  pa: {
+    confirm: (crop, price, direction) => `${crop} ਲਈ ${price} ਰੁਪਏ ${direction === "above" ? "ਜਾਂ ਵੱਧ" : "ਜਾਂ ਘੱਟ"} ਦਾ ਅਲਰਟ ਲਗਾਵਾਂ? ਹਾਂ ਜਾਂ ਨਾ।`,
+    yes: "ਹਾਂ, ਅਲਰਟ ਲਗਾਓ", no: "ਨਹੀਂ", directionAbove: "ਜਾਂ ਵੱਧ", directionBelow: "ਜਾਂ ਘੱਟ",
+    noAlerts: "ਕੋਈ ਸਰਗਰਮ ਅਲਰਟ ਨਹੀਂ ਹੈ।", locationSecure: "ਥਾਂ ਲਈ HTTPS ਜਾਂ localhost ਖੋਲ੍ਹੋ।",
+    locationTimeout: "ਥਾਂ ਲੱਭਣ ਦਾ ਸਮਾਂ ਮੁੱਕ ਗਿਆ। GPS ਜਾਂਚ ਕੇ ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    locationUnavailable: "ਇਸ ਥਾਂ ਲਈ ਕੋਈ ਨਵਾਂ ਸਾਂਭਿਆ ਭਾਅ ਨਹੀਂ ਮਿਲਿਆ।",
+    locationPrivacy: "ਤੁਹਾਡੀ ਥਾਂ ਇਸ ਡਿਵਾਈਸ 'ਤੇ ਰਹਿੰਦੀ ਹੈ ਅਤੇ ਨੇੜਲੇ ਸਾਂਭੇ ਭਾਅ ਲੱਭਣ ਲਈ ਵਰਤੀ ਜਾਂਦੀ ਹੈ।",
+    selectState: "ਰਾਜ ਚੁਣੋ", selectDistrict: "ਜ਼ਿਲ੍ਹਾ ਚੁਣੋ", selectMarket: "ਮੰਡੀ ਚੁਣੋ",
+    changeMarket: "ਮੰਡੀ ਬਦਲੋ", currentMarket: "ਤੁਹਾਡੀ ਮੰਡੀ",
+    triggered: (crop, market, price) => `${market} ਵਿੱਚ ${crop} ਦਾ ਭਾਅ ${price} ਰੁਪਏ ਹੋ ਗਿਆ ਹੈ।`,
+    noNearby: "ਨੇੜਲੀਆਂ ਮੰਡੀਆਂ ਦੇ ਨਵੇਂ ਸਾਂਭੇ ਭਾਅ ਨਹੀਂ ਮਿਲੇ।",
+  },
+  mr: {
+    confirm: (crop, price, direction) => `${crop} साठी ${price} रुपयांचा ${direction === "above" ? "किंवा जास्त" : "किंवा कमी"} अलर्ट लावू? हो किंवा नाही.`,
+    yes: "हो, अलर्ट लावा", no: "नाही", directionAbove: "किंवा जास्त", directionBelow: "किंवा कमी",
+    noAlerts: "कोणताही सक्रिय अलर्ट नाही.", locationSecure: "स्थानासाठी HTTPS किंवा localhost उघडा.",
+    locationTimeout: "स्थान शोधण्याची वेळ संपली. GPS तपासून पुन्हा प्रयत्न करा.",
+    locationUnavailable: "या ठिकाणासाठी अलीकडील जतन केलेला भाव नाही.",
+    locationPrivacy: "तुमचे स्थान या डिव्हाइसवरच राहते आणि जवळचे जतन केलेले भाव शोधण्यासाठी वापरले जाते.",
+    selectState: "राज्य निवडा", selectDistrict: "जिल्हा निवडा", selectMarket: "बाजार निवडा",
+    changeMarket: "बाजार बदला", currentMarket: "तुमचा बाजार",
+    triggered: (crop, market, price) => `${market} येथे ${crop} चा भाव ${price} रुपये झाला आहे.`,
+    noNearby: "जवळच्या बाजारांचे अलीकडील जतन केलेले भाव सापडले नाहीत.",
+  },
+  bn: {
+    confirm: (crop, price, direction) => `${crop}-এর জন্য ${price} টাকায় ${direction === "above" ? "বা তার বেশি" : "বা তার কম"} সতর্কতা সেট করব? হ্যাঁ বা না।`,
+    yes: "হ্যাঁ, সতর্কতা সেট করুন", no: "না", directionAbove: "বা তার বেশি", directionBelow: "বা তার কম",
+    noAlerts: "কোনও সক্রিয় সতর্কতা নেই।", locationSecure: "অবস্থানের জন্য HTTPS বা localhost খুলুন।",
+    locationTimeout: "অবস্থান খুঁজতে সময় শেষ হয়েছে। GPS পরীক্ষা করে আবার চেষ্টা করুন।",
+    locationUnavailable: "এই অবস্থানের জন্য সাম্প্রতিক সংরক্ষিত দাম নেই।",
+    locationPrivacy: "আপনার অবস্থান এই ডিভাইসেই থাকে এবং কাছের সংরক্ষিত দাম খুঁজতে ব্যবহৃত হয়।",
+    selectState: "রাজ্য বাছুন", selectDistrict: "জেলা বাছুন", selectMarket: "মাণ্ডি বাছুন",
+    changeMarket: "মাণ্ডি বদলান", currentMarket: "আপনার মাণ্ডি",
+    triggered: (crop, market, price) => `${market}-এ ${crop}-এর দাম ${price} টাকা হয়েছে।`,
+    noNearby: "কাছের মাণ্ডির সাম্প্রতিক সংরক্ষিত দাম পাওয়া যায়নি।",
+  },
+  ta: {
+    confirm: (crop, price, direction) => `${crop}-க்கு ${price} ரூபாயில் ${direction === "above" ? "அல்லது அதிகமாக" : "அல்லது குறைவாக"} எச்சரிக்கை அமைக்கவா? ஆம் அல்லது இல்லை.`,
+    yes: "ஆம், எச்சரிக்கை அமை", no: "இல்லை", directionAbove: "அல்லது அதிகம்", directionBelow: "அல்லது குறைவு",
+    noAlerts: "செயலில் உள்ள எச்சரிக்கைகள் இல்லை.", locationSecure: "இருப்பிடத்திற்கு HTTPS அல்லது localhost தேவை.",
+    locationTimeout: "இருப்பிட நேரம் முடிந்தது. GPS-ஐ சரிபார்த்து மீண்டும் முயற்சிக்கவும்.",
+    locationUnavailable: "இந்த இடத்திற்கு சமீபத்திய சேமித்த விலை இல்லை.",
+    locationPrivacy: "உங்கள் இருப்பிடம் இந்த சாதனத்தில் மட்டுமே இருக்கும்; அருகிலுள்ள சேமித்த விலைகளைத் தேடப் பயன்படும்.",
+    selectState: "மாநிலத்தைத் தேர்ந்தெடு", selectDistrict: "மாவட்டத்தைத் தேர்ந்தெடு", selectMarket: "மண்டியைத் தேர்ந்தெடு",
+    changeMarket: "மண்டியை மாற்று", currentMarket: "உங்கள் மண்டி",
+    triggered: (crop, market, price) => `${market}-இல் ${crop} விலை ${price} ரூபாயை எட்டியுள்ளது.`,
+    noNearby: "அருகிலுள்ள மண்டிகளின் சமீபத்திய சேமித்த விலைகள் இல்லை.",
+  },
+  te: {
+    confirm: (crop, price, direction) => `${crop}కు ${price} రూపాయల వద్ద ${direction === "above" ? "లేదా ఎక్కువ" : "లేదా తక్కువ"} అలర్ట్ పెట్టనా? అవునా లేదా.`,
+    yes: "అవును, అలర్ట్ పెట్టండి", no: "వద్దు", directionAbove: "లేదా ఎక్కువ", directionBelow: "లేదా తక్కువ",
+    noAlerts: "క్రియాశీల అలర్ట్‌లు లేవు.", locationSecure: "స్థానం కోసం HTTPS లేదా localhost అవసరం.",
+    locationTimeout: "స్థానం కనుగొనే సమయం ముగిసింది. GPS తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
+    locationUnavailable: "ఈ ప్రాంతానికి ఇటీవల సేవ్ చేసిన ధర లేదు.",
+    locationPrivacy: "మీ స్థానం ఈ పరికరంలోనే ఉంటుంది; దగ్గరలోని సేవ్ చేసిన ధరలను కనుగొనడానికి ఉపయోగిస్తాం.",
+    selectState: "రాష్ట్రాన్ని ఎంచుకోండి", selectDistrict: "జిల్లాను ఎంచుకోండి", selectMarket: "మండిని ఎంచుకోండి",
+    changeMarket: "మండిని మార్చండి", currentMarket: "మీ మండి",
+    triggered: (crop, market, price) => `${market}లో ${crop} ధర ${price} రూపాయలకు చేరింది.`,
+    noNearby: "దగ్గరలోని మండీలకు ఇటీవలి సేవ్ చేసిన ధరలు లేవు.",
+  },
+}
+
+function feature(language: LanguageKey) {
+  return featureCopy[language] ?? featureCopy.en!
 }
 const cropImages: Record<string, string> = {
   wheat: "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=480&q=85",
@@ -95,26 +216,12 @@ const cropImages: Record<string, string> = {
   potato: "https://images.unsplash.com/photo-1518977676601-b53f82aba655?auto=format&fit=crop&w=480&q=85",
   onion: "https://images.unsplash.com/photo-1518843875459-f738682238a6?auto=format&fit=crop&w=480&q=85",
 }
+const glyphSwellColors: [string, string, string] = [
+  "transparent",
+  "rgba(190, 225, 148, 0.62)",
+  "rgba(240, 248, 204, 0.92)",
+]
 const appHour = new Date().getHours()
-
-function distanceInKm(latitude: number, longitude: number, mandi: MandiLocation) {
-  const radians = (degrees: number) => degrees * Math.PI / 180
-  const latitudeDifference = radians(mandi.latitude - latitude)
-  const longitudeDifference = radians(mandi.longitude - longitude)
-  const haversine = Math.sin(latitudeDifference / 2) ** 2
-    + Math.cos(radians(latitude)) * Math.cos(radians(mandi.latitude)) * Math.sin(longitudeDifference / 2) ** 2
-  return 6371 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine))
-}
-
-function nearestMandi(latitude: number, longitude: number) {
-  return mandiLocations
-    .map((mandi) => ({ mandi, distance: distanceInKm(latitude, longitude, mandi) }))
-    .sort((left, right) => left.distance - right.distance)[0]
-}
-
-function languageForState(state: string): LanguageKey {
-  return languageByState[state.trim().toLocaleLowerCase("en-IN")] ?? "en"
-}
 
 function greetingFor(language: LanguageKey) {
   const greeting = languages[language]
@@ -172,7 +279,19 @@ function PriceCounter({ value }: { value: number }) {
 
 function App() {
   const [language, setLanguage] = useState<LanguageKey>("hi")
-  const [marketId, setMarketId] = useState("budaun")
+  const [marketId, setMarketId] = useState(() => localStorage.getItem("kisan-mandi") ?? "")
+  const [locations, setLocations] = useState<MandiLocation[]>([])
+  const [stateFilter, setStateFilter] = useState("")
+  const [districtFilter, setDistrictFilter] = useState("")
+  const [coordinates, setCoordinates] = useState<{ lat: number; lng: number } | null>(() => {
+    try {
+      const saved = localStorage.getItem("kisan-location")
+      return saved ? JSON.parse(saved) as { lat: number; lng: number } : null
+    } catch {
+      return null
+    }
+  })
+  const [nearestMandis, setNearestMandis] = useState<Array<Price & { distanceKm: number }>>([])
   const [locationStatus, setLocationStatus] = useState<"idle" | "loading" | "done" | "error">("idle")
   const [locationMessage, setLocationMessage] = useState("")
   const [status, setStatus] = useState<"idle" | "listening" | "processing">("idle")
@@ -185,18 +304,27 @@ function App() {
   const [error, setError] = useState("")
   const [alertOpen, setAlertOpen] = useState(false)
   const [alertDraft, setAlertDraft] = useState("")
+  const [alertDirection, setAlertDirection] = useState<"above" | "below">("above")
   const [alertMessage, setAlertMessage] = useState("")
+  const [pendingAlert, setPendingAlert] = useState<{ cropId: string; marketId: string; threshold: number; direction: "above" | "below" } | null>(null)
+  const [triggeredAlerts, setTriggeredAlerts] = useState<PriceAlert[]>([])
   const recognitionRef = useRef<Recognition | null>(null)
   const transcriptRef = useRef("")
   const recognitionErrorRef = useRef<string | null>(null)
-  const lastReverseGeocodeRef = useRef(0)
+  const lastAnswerRef = useRef("")
   const prefersReducedMotion = useReducedMotion()
   const t = languages[language]
-  const selectedMarket = mandiLocations.find((market) => market.id === marketId) ?? mandiLocations[0]
+  const featureText = feature(language)
+  const selectedMarket = locations.find((market) => market.marketId === marketId) ?? null
+  const availableStates = [...new Set(locations.map((location) => location.state))]
+  const districts = [...new Set(locations.filter((location) => !stateFilter || location.state === stateFilter).map((location) => location.district))]
+  const availableMandis = locations.filter((location) =>
+    (!stateFilter || location.state === stateFilter) && (!districtFilter || location.district === districtFilter))
   const greeting = useMemo(() => greetingFor(language), [language])
   const dayPeriod = appHour < 12 ? "morning" : appHour < 17 ? "afternoon" : "evening"
 
   const speak = useCallback((text: string) => {
+    lastAnswerRef.current = text
     if (!("speechSynthesis" in window)) return
     window.speechSynthesis.cancel()
     const utterance = new SpeechSynthesisUtterance(text)
@@ -207,11 +335,9 @@ function App() {
   }, [language])
 
   const speakWithMetadata = useCallback((text: string, metadata: Pick<Price, "source" | "date" | "isStale">) => {
-    const notice = metadata.source === "Sample data"
-      ? t.sampleReply
-      : metadata.isStale && metadata.date
-        ? t.stale(formatSourceDate(metadata.date, language))
-        : ""
+    const notice = metadata.isStale && metadata.date
+      ? t.stale(formatSourceDate(metadata.date, language))
+      : ""
     speak([text, notice].filter(Boolean).join(" "))
   }, [language, speak, t])
 
@@ -220,10 +346,54 @@ function App() {
     if (!response.ok) throw new Error("Could not load your saved alerts.")
     setAlerts(await response.json() as PriceAlert[])
   }, [])
+  const loadTriggeredAlerts = useCallback(async () => {
+    const response = await fetch("/api/alerts?status=triggered")
+    if (!response.ok) throw new Error("Could not load triggered alerts.")
+    const triggered = await response.json() as PriceAlert[]
+    const seen = new Set(JSON.parse(localStorage.getItem("kisan-seen-alerts") ?? "[]") as number[])
+    const unseen = triggered.filter((alert) => !seen.has(alert.id))
+    if (!unseen.length) return
+    setTriggeredAlerts(unseen)
+    const messages = unseen.map((alert) => {
+      const crop = t.crops[alert.crop_id as keyof typeof t.crops] ?? alert.crop
+      const currentPrice = alert.triggered_price ?? alert.modal_price ?? alert.target_price
+      const date = alert.triggered_date ?? alert.date
+      const source = alert.triggered_source ?? alert.source
+      const metadata = date ? `${formatSourceDate(date, language)}${source ? `, ${source}` : ""}` : ""
+      return [feature(language).triggered(crop, alert.mandi, formatPrice(currentPrice)), metadata].filter(Boolean).join(" ")
+    })
+    speak(messages.join(" "))
+    if ("Notification" in window && Notification.permission === "granted") {
+      for (const message of messages) new Notification("Kisan Awaaz", { body: message })
+    }
+    localStorage.setItem("kisan-seen-alerts", JSON.stringify([...seen, ...unseen.map((entry) => entry.id)]))
+  }, [language, speak, t])
   const reportLoadError = useCallback((reason: unknown) => {
     setError(reason instanceof Error ? reason.message : "Could not load saved alerts.")
   }, [])
+  const loadLocations = useCallback(async () => {
+    const response = await fetch("/api/locations")
+    if (!response.ok) throw new Error("Could not load mandis with saved prices.")
+    const savedLocations = await response.json() as MandiLocation[]
+    setLocations(savedLocations)
+    const preferred = localStorage.getItem("kisan-mandi")
+    const defaultMandi = savedLocations.find((location) => location.marketId === preferred)
+    if (defaultMandi) {
+      setMarketId(defaultMandi.marketId)
+      setStateFilter(defaultMandi.state)
+      setDistrictFilter(defaultMandi.district)
+      localStorage.setItem("kisan-mandi", defaultMandi.marketId)
+    } else {
+      setMarketId("")
+      setStateFilter("")
+      setDistrictFilter("")
+    }
+  }, [])
   const loadDailyPrices = useCallback(async () => {
+    if (!marketId) {
+      setDailyPrices([])
+      return
+    }
     const response = await fetch(`/api/prices?market=${encodeURIComponent(marketId)}`)
     if (!response.ok) throw new Error("Could not load today's mandi prices.")
     setDailyPrices(await response.json() as Price[])
@@ -239,8 +409,8 @@ function App() {
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Hydrate alert chips from the API on mount.
-    void loadAlerts().catch(reportLoadError)
-  }, [loadAlerts, reportLoadError])
+    void Promise.all([loadAlerts(), loadTriggeredAlerts(), loadLocations()]).catch(reportLoadError)
+  }, [loadAlerts, loadLocations, loadTriggeredAlerts, reportLoadError])
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Reload prices when the selected mandi changes.
@@ -250,6 +420,12 @@ function App() {
   async function requestLocation() {
     setLocationStatus("loading")
     setLocationMessage("")
+    const isLocalhost = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)
+    if (!window.isSecureContext && !isLocalhost) {
+      setLocationStatus("error")
+      setLocationMessage(featureText.locationSecure)
+      return
+    }
     if (!navigator.geolocation) {
       setLocationStatus("error")
       setLocationMessage(t.locationFailed)
@@ -264,52 +440,90 @@ function App() {
           timeout: 15_000,
         })
       })
-      const url = new URL("https://nominatim.openstreetmap.org/reverse")
-      url.searchParams.set("format", "jsonv2")
-      url.searchParams.set("addressdetails", "1")
-      url.searchParams.set("zoom", "10")
-      url.searchParams.set("lat", String(position.coords.latitude))
-      url.searchParams.set("lon", String(position.coords.longitude))
-      const requestDelay = 1_100 - (Date.now() - lastReverseGeocodeRef.current)
-      if (requestDelay > 0) {
-        await new Promise((resolve) => window.setTimeout(resolve, requestDelay))
-      }
-      lastReverseGeocodeRef.current = Date.now()
-      const response = await fetch(url, { headers: { Accept: "application/json" } })
+      const point = { lat: position.coords.latitude, lng: position.coords.longitude }
+      setCoordinates(point)
+      localStorage.setItem("kisan-location", JSON.stringify(point))
+      const response = await fetch(`/api/nearby-mandis?lat=${point.lat}&lng=${point.lng}`)
       if (!response.ok) throw new Error(t.locationFailed)
-      const geocoded = await response.json() as ReverseGeocodeResponse
-      const state = geocoded.address?.state?.trim()
-      if (!state) throw new Error(t.locationFailed)
-
-      const detectedLanguage = languageForState(state)
-      setLanguage(detectedLanguage)
+      const nearbyResponse = await response.json() as { rows: Array<Price & { distanceKm: number }> }
+      const nearby = nearbyResponse.rows
+      setNearestMandis(nearby)
       setResult(null)
-      if (state.toLocaleLowerCase("en-IN") === "uttar pradesh") {
-        const nearest = nearestMandi(position.coords.latitude, position.coords.longitude)
-        if (nearest.distance <= 100) {
-          setMarketId(nearest.mandi.id)
-          setLocationMessage(languages[detectedLanguage].locationDetected(nearest.mandi.name))
-        } else {
-          setLocationMessage(languages[detectedLanguage].locationOutsideCoverage(state, selectedMarket.name))
-        }
+      if (nearby.length) {
+        chooseMarket(nearby[0].marketId)
+        setLocationMessage(t.locationDetected(`${nearby[0].market} (${Math.round(nearby[0].distanceKm)} km)`))
       } else {
-        setLocationMessage(languages[detectedLanguage].locationOutsideCoverage(state, selectedMarket.name))
+        setLocationMessage(featureText.noNearby)
       }
       setLocationStatus("done")
     } catch (reason) {
       setLocationStatus("error")
       if (typeof reason === "object" && reason !== null && "code" in reason) {
         const code = (reason as GeolocationPositionError).code
-        setLocationMessage(code === 1 ? t.locationPermission : t.locationFailed)
+        setLocationMessage(code === 1 ? t.locationPermission : code === 3 ? featureText.locationTimeout : t.locationFailed)
       } else {
         setLocationMessage(reason instanceof Error ? reason.message : t.locationFailed)
       }
     }
   }
 
+  const chooseMarket = useCallback((nextMarketId: string) => {
+    setMarketId(nextMarketId)
+    localStorage.setItem("kisan-mandi", nextMarketId)
+    const location = locations.find((entry) => entry.marketId === nextMarketId)
+    if (location) {
+      setStateFilter(location.state)
+      setDistrictFilter(location.district)
+    }
+    setResult(null)
+  }, [locations])
+
+  const confirmAlert = useCallback(async () => {
+    if (!pendingAlert) return
+    try {
+      const response = await fetch("/api/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cropId: pendingAlert.cropId,
+          marketId: pendingAlert.marketId,
+          threshold: pendingAlert.threshold,
+          direction: pendingAlert.direction,
+        }),
+      })
+      const payload = await response.json() as PriceAlert | { error: string }
+      if (!response.ok || "error" in payload) {
+        setError("error" in payload ? payload.error : "Could not save your price alert.")
+        return
+      }
+      setAlerts((current) => [payload, ...current])
+      setAlertMessage(t.alertSet)
+      setAlertDraft("")
+      setAlertOpen(false)
+      setPendingAlert(null)
+      const name = t.crops[payload.crop_id as keyof typeof t.crops]
+      speak(t.alertReply(name, formatPrice(payload.target_price)))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save your price alert.")
+    }
+  }, [pendingAlert, speak, t])
+
   const askQuestion = useCallback(async (text: string) => {
     const cleaned = text.trim()
     if (!cleaned) return
+    if (pendingAlert) {
+      if (/^(yes|yeah|haan|han|जी|हाँ|हां|ठीक है|confirm|हां लगाओ|हाँ लगाओ)(?:\s|$|,)/i.test(cleaned)) {
+        await confirmAlert()
+        return
+      }
+      if (/^(no|nope|nahin|nahi|नहीं|ना|मत लगाओ)(?:\s|$|,)/i.test(cleaned)) {
+        setPendingAlert(null)
+        speak(language === "hi" ? "ठीक है, अलर्ट नहीं लगाया।" : "Okay, no alert was saved.")
+        return
+      }
+      speak(featureText.confirm(t.crops[pendingAlert.cropId as keyof typeof t.crops], formatPrice(pendingAlert.threshold), pendingAlert.direction))
+      return
+    }
     if (/file kholo|फाइल खोल|फ़ाइल खोल|show prices|open (the )?file/i.test(cleaned)) {
       setFolderOpen(true)
       setQuestion(cleaned)
@@ -329,58 +543,130 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: cleaned,
-          contextCrop: result?.crop.id,
-          contextMarket: result?.market.id ?? marketId,
+          contextCrop: result?.crop?.id,
+          contextMarket: result?.market?.id ?? marketId,
+          lat: coordinates?.lat,
+          lng: coordinates?.lng,
         }),
       })
       const payload = await response.json() as QueryReply | ApiError
       if (!response.ok || "error" in payload) {
         if ("code" in payload && payload.code === "NO_YESTERDAY") {
           setError(t.noYesterday)
+          speak(t.noYesterday)
+          return
+        }
+        if ("code" in payload && payload.code === "UNKNOWN_CROP") {
+          const message = language === "hi" ? "कौन सी फसल? कृपया फसल का नाम बताएं।" : "Which crop do you mean? Please say its name."
+          setError(message)
+          speak(message)
+          return
+        }
+        if ("code" in payload && payload.code === "UNKNOWN_MANDI") {
+          const message = language === "hi" ? "कृपया मंडी का नाम बताएं या नीचे से चुनें।" : "Which mandi do you mean? Say its name or choose one below."
+          setError(message)
+          speak(message)
+          return
+        }
+        if ("code" in payload && payload.code === "LOCATION_REQUIRED") {
+          const message = language === "hi"
+            ? "पास की मंडियों की तुलना के लिए पहले लोकेशन चुनें।"
+            : "Use your location before comparing nearby mandis."
+          setError(message)
+          speak(message)
           return
         }
         throw new Error("error" in payload ? payload.error : "Could not find that price.")
       }
-      setResult(payload)
-      if (payload.intent === "alert") {
+      if (payload.intent === "change_location" && payload.market) {
+        chooseMarket(payload.market.id)
+        setLocationMessage(t.locationDetected(payload.market.name))
+        speak(t.locationDetected(payload.market.name))
+        return
+      }
+      if (payload.intent === "list_alerts") {
+        const activeAlerts = payload.alerts ?? []
+        setAlerts(activeAlerts)
+        const spokenAlerts = activeAlerts.map((alert) => {
+          const crop = t.crops[alert.crop_id as keyof typeof t.crops] ?? alert.crop
+          return `${crop} ${formatPrice(alert.target_price)} ${alert.direction === "above" ? featureText.directionAbove : featureText.directionBelow}`
+        })
+        speak(activeAlerts.length
+          ? `${activeAlerts.length} ${language === "hi" ? "सक्रिय अलर्ट:" : "active alerts:"} ${spokenAlerts.join(". ")}`
+          : featureText.noAlerts)
+        return
+      }
+      if (payload.intent === "delete_alert") {
+        await loadAlerts()
+        speak(language === "hi" ? "अलर्ट हटा दिया।" : "The alert has been removed.")
+        return
+      }
+      if (payload.intent === "repeat") {
+        speak(lastAnswerRef.current || t.ask)
+        return
+      }
+      if (payload.intent === "help") {
+        speak(language === "hi"
+          ? "आज का भाव, कल का भाव, पिछले हफ्ते का रुझान, मंडी की तुलना या भाव अलर्ट पूछें।"
+          : "Ask for today's or yesterday's price, a seven-day trend, mandi rankings, or a price alert.")
+        return
+      }
+      if (payload.intent === "set_alert" && payload.crop && payload.market) {
+        setResult(payload)
         if (!payload.threshold) {
           setAlertOpen(true)
-          setAlertMessage(language === "hi" ? "कितने रुपये पर अलर्ट चाहिए? नीचे भाव लिखें।" : "What price should I watch for? Enter a target below.")
+          setAlertMessage(language === "hi" ? "कितने रुपये पर अलर्ट चाहिए? भाव लिखें, फिर पुष्टि करें।" : "What price should I watch for? Enter a target, then confirm.")
         } else {
-          const alertResponse = await fetch("/api/alerts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cropId: payload.crop.id, marketId: payload.market.id, threshold: payload.threshold }),
+          setAlertDirection(payload.direction ?? "above")
+          setPendingAlert({
+            cropId: payload.crop.id,
+            marketId: payload.market.id,
+            threshold: payload.threshold,
+            direction: payload.direction ?? "above",
           })
-          if (!alertResponse.ok) throw new Error("Could not save your price alert.")
-          const saved = await alertResponse.json() as PriceAlert
-          setAlerts((current) => [saved, ...current])
-          const reply = t.alertReply(t.crops[payload.crop.id as keyof typeof t.crops], formatPrice(payload.threshold))
-          setAlertMessage(t.alertSet)
-          speak(reply)
+          speak(featureText.confirm(t.crops[payload.crop.id as keyof typeof t.crops], formatPrice(payload.threshold), payload.direction ?? "above"))
         }
-      } else {
+      } else if (["highest_mandi", "lowest_mandi", "best_nearby", "highest_crop", "lowest_crop"].includes(payload.intent)) {
+        setResult(payload)
+        const ranked = payload.ranking?.rows ?? []
+        const main = ranked[0]
+        const bottom = payload.intent === "highest_mandi" || payload.intent === "best_nearby"
+          ? payload.ranking?.bottom?.[0]
+          : null
+        if (main) {
+          const cropName = payload.crop ? t.crops[payload.crop.id as keyof typeof t.crops] : ""
+          const answer = payload.intent.includes("_crop")
+            ? `${t.crops[main.cropId as keyof typeof t.crops] ?? main.commodity} · ${formatPrice(main.modal_price)} ${language === "hi" ? "रुपये प्रति क्विंटल" : "rupees per quintal"}, ${main.arrival_date}.`
+            : `${main.market} ${language === "hi" ? "मंडी में" : "mandi has"} ${cropName} ${formatPrice(main.modal_price)} ${language === "hi" ? "रुपये प्रति क्विंटल" : "rupees per quintal"}, ${main.arrival_date}.${bottom ? ` ${language === "hi" ? "सबसे कम" : "Lowest"} ${bottom.market}: ${formatPrice(bottom.modal_price)}.` : ""}`
+          speak(answer)
+        } else {
+          setError(featureText.noNearby)
+        }
+      } else if (payload.price && payload.crop && payload.market) {
+        setResult(payload)
         const cropName = t.crops[payload.crop.id as keyof typeof t.crops]
-        let reply: string
-        if (payload.intent === "yesterday") {
-          if (payload.price.yesterday === null) {
+        if ((payload.intent === "yesterday_price" || payload.intent === "trend") && !payload.price.yesterdayDate) {
             setError(t.noYesterday)
             return
-          }
-          reply = t.yesterdayReply(cropName, payload.price.market, formatPrice(payload.price.yesterday))
-        } else if (payload.intent === "best") {
-          reply = t.bestReply(cropName, payload.bestMarket.market, formatPrice(payload.bestMarket.today))
-        } else {
-          reply = t.todayReply(cropName, payload.price.market, formatPrice(payload.price.today))
         }
-        const spokenPrice = payload.intent === "best" ? payload.bestMarket : payload.price
-        const metadata = payload.intent === "yesterday"
-          ? {
-            source: payload.price.source,
-            date: payload.price.yesterdayDate,
-            isStale: false,
-          }
-          : spokenPrice
+        const amount = payload.intent === "yesterday_price" ? payload.price.yesterday : payload.price.today
+        let reply = payload.intent === "yesterday_price"
+          ? t.yesterdayReply(cropName, payload.price.market, formatPrice(amount ?? 0))
+          : t.todayReply(cropName, payload.price.market, formatPrice(amount ?? 0))
+        if ((payload.intent === "yesterday_price" || payload.intent === "trend") && payload.price.change !== null) {
+          const movement = `${payload.price.change >= 0 ? "+" : "−"}${formatPrice(Math.abs(payload.price.change))} (${payload.price.changePercent?.toFixed(1) ?? "0"}%)`
+          const description = payload.intent === "trend"
+            ? language === "hi"
+              ? `पिछले सहेजे दिनों में भाव ${movement} रुपये (${payload.price.changePercent?.toFixed(1) ?? "0"} प्रतिशत) बदला।`
+              : `Across saved days, the price moved ${movement} rupees (${payload.price.changePercent?.toFixed(1) ?? "0"} percent).`
+            : language === "hi"
+              ? `भाव में ${movement} रुपये का बदलाव हुआ।`
+              : `The saved price moved ${movement} rupees (${payload.price.changePercent?.toFixed(1) ?? "0"} percent).`
+          reply = `${reply} ${description}`
+        }
+        const metadata = payload.intent === "yesterday_price" && payload.price.history?.at(-2)
+          ? { source: payload.price.history.at(-2)!.source, date: payload.price.history.at(-2)!.date, isStale: false }
+          : payload.price
         speakWithMetadata(reply, metadata)
       }
     } catch (reason) {
@@ -390,7 +676,7 @@ function App() {
     } finally {
       setStatus("idle")
     }
-  }, [language, marketId, result, speak, speakWithMetadata, t])
+  }, [chooseMarket, confirmAlert, coordinates, featureText, language, loadAlerts, marketId, pendingAlert, result, speak, speakWithMetadata, t])
 
   function startListening() {
     if (status === "listening") {
@@ -444,7 +730,7 @@ function App() {
       }
       const transcript = transcriptRef.current.trim()
       if (transcript) {
-        void askQuestion(transcript)
+        window.setTimeout(() => void askQuestion(transcript), 2_000)
       } else {
         setError(t.speechNotHeard)
       }
@@ -467,72 +753,69 @@ function App() {
 
   async function saveAlert(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!result || !alertDraft.trim()) return
+    if (!result?.crop || !result.market || !alertDraft.trim()) return
+    const number = Number(alertDraft)
+    if (!Number.isFinite(number) || number < 1) {
+      setError(language === "hi" ? "सही लक्ष्य भाव लिखें।" : "Enter a valid target price.")
+      return
+    }
+    setPendingAlert({ cropId: result.crop.id, marketId: result.market.id, threshold: number, direction: alertDirection })
+    speak(featureText.confirm(t.crops[result.crop.id as keyof typeof t.crops], formatPrice(number), alertDirection))
+  }
+
+  async function removeAlert(id: number) {
     try {
-      const response = await fetch("/api/alerts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cropId: result.crop.id, marketId: result.market.id, threshold: Number(alertDraft) }),
-      })
-      const payload = await response.json() as PriceAlert | { error: string }
-      if (!response.ok || "error" in payload) {
-        setError("error" in payload ? payload.error : "Could not save your price alert.")
-        return
-      }
-      setAlerts((current) => [payload, ...current])
-      setAlertMessage(t.alertSet)
-      setAlertDraft("")
-      setAlertOpen(false)
-      const name = t.crops[payload.cropId as keyof typeof t.crops]
-      speak(t.alertReply(name, formatPrice(payload.threshold)))
+      const response = await fetch(`/api/alerts/${id}`, { method: "DELETE" })
+      if (!response.ok) throw new Error("Could not remove this alert.")
+      setAlerts((current) => current.filter((alert) => alert.id !== id))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not save your price alert.")
+      setError(reason instanceof Error ? reason.message : "Could not remove this alert.")
     }
   }
 
   const folderSheets: FolderSheet[] = ["wheat", "mustard", "potato", "onion"].map((id) => {
     const name = t.crops[id as keyof typeof t.crops]
-    const pricesForCrop = id === result?.crop.id
-      ? result.price
+    const pricesForCrop = id === result?.crop?.id
+      ? result?.price
       : dailyPrices.find((entry) => entry.cropId === id)
     const change = pricesForCrop?.change
-    const marketName = pricesForCrop?.market ?? selectedMarket.name
-    const detail = pricesForCrop?.source === "Sample data"
-      ? t.sampleLabel
-      : pricesForCrop?.isStale && pricesForCrop.date
+    const marketName = pricesForCrop?.market ?? selectedMarket?.mandi ?? featureText.selectMarket
+    const detailParts: string[] = []
+    if (pricesForCrop?.date) {
+      detailParts.push(pricesForCrop.isStale
         ? t.stale(formatSourceDate(pricesForCrop.date, language))
-        : change === null || change === undefined
-          ? ""
-          : `${change >= 0 ? "▲" : "▼"} ₹${formatPrice(Math.abs(change))} ${language === "hi" ? "कल से" : "since yesterday"}`
+        : `${pricesForCrop.source} · ${formatSourceDate(pricesForCrop.date, language)}`)
+    }
+    if (change !== null && change !== undefined) {
+      detailParts.push(`${change >= 0 ? "▲" : "▼"} ₹${formatPrice(Math.abs(change))} ${language === "hi" ? "कल से" : "since yesterday"}`)
+    }
+    const detail = detailParts.join(" · ")
     return {
       title: name,
       code: pricesForCrop
         ? `${language === "hi" ? "आज" : "Today"} ₹${formatPrice(pricesForCrop.today)}`
-        : language === "hi" ? "भाव लोड हो रहा है…" : "Loading prices…",
+        : language === "hi" ? "सहेजा भाव उपलब्ध नहीं" : "No saved price",
       detail: `${marketName} mandi${detail ? ` · ${detail}` : ""}`,
       emoji: ({ wheat: "🌾", mustard: "🌼", potato: "🥔", onion: "🧅" }[id] ?? "🌱"),
       image: cropImages[id],
     }
   })
 
-  const visiblePrice = result?.intent === "best" ? result.bestMarket : result?.price
-  const amount = result?.intent === "yesterday" ? result.price.yesterday : visiblePrice?.today
+  const visiblePrice = result?.price
+  const amount = result?.intent === "yesterday_price" ? result.price?.yesterday : visiblePrice?.today
+  const displayCrop = result?.crop
+  const displayBestMarket = result?.bestMarket
   const priceChange = visiblePrice?.change ?? null
-  const spokenMetadata = result?.intent === "yesterday"
-    ? {
-      source: result.price.source,
-      date: result.price.yesterdayDate,
-      isStale: false,
-    }
+  const yesterdaySnapshot = result?.price?.history?.at(-2)
+  const spokenMetadata = result?.intent === "yesterday_price" && yesterdaySnapshot
+    ? { source: yesterdaySnapshot.source, date: yesterdaySnapshot.date, isStale: false }
     : visiblePrice
   const sourceNotice = spokenMetadata
-    ? spokenMetadata.source === "Sample data"
-      ? t.sampleLabel
-      : spokenMetadata.isStale && spokenMetadata.date
-        ? t.stale(formatSourceDate(spokenMetadata.date, language))
-        : spokenMetadata.date
-          ? `${spokenMetadata.source} · ${formatSourceDate(spokenMetadata.date, language)}`
-          : spokenMetadata.source
+    ? spokenMetadata.isStale && spokenMetadata.date
+      ? t.stale(formatSourceDate(spokenMetadata.date, language))
+      : spokenMetadata.date
+        ? `${spokenMetadata.source} · ${formatSourceDate(spokenMetadata.date, language)}`
+        : spokenMetadata.source
     : ""
 
   return (
@@ -574,6 +857,12 @@ function App() {
         </section>
 
         <section className="location-section" aria-label={t.locationLabel}>
+          <div className="current-mandi">
+            <strong>{featureText.currentMarket}:</strong> {selectedMarket ? `${selectedMarket.mandi}, ${selectedMarket.district}, ${selectedMarket.state}` : featureText.locationUnavailable}
+            <button type="button" className="change-mandi-button" onClick={() => document.getElementById("mandi-select")?.focus()}>
+              {featureText.changeMarket}
+            </button>
+          </div>
           <button
             type="button"
             className="location-button"
@@ -584,11 +873,32 @@ function App() {
             <MapPin size={16} />
             {locationStatus === "loading" ? t.locationLoading : t.useLocation}
           </button>
-          <p className="location-privacy">
-            {t.locationPrivacy}{" "}
-            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>
-          </p>
+          <p className="location-privacy">{featureText.locationPrivacy}</p>
           {locationMessage && <p className="location-message" role="status">{locationMessage}</p>}
+          <div className="location-selectors">
+            <select aria-label={featureText.selectState} value={stateFilter} onChange={(event) => { setStateFilter(event.target.value); setDistrictFilter("") }}>
+              <option value="">{featureText.selectState}</option>
+              {availableStates.map((state) => <option value={state} key={state}>{state}</option>)}
+            </select>
+            <select aria-label={featureText.selectDistrict} value={districtFilter} onChange={(event) => setDistrictFilter(event.target.value)}>
+              <option value="">{featureText.selectDistrict}</option>
+              {districts.map((district) => <option value={district} key={district}>{district}</option>)}
+            </select>
+            <select id="mandi-select" aria-label={featureText.selectMarket} value={availableMandis.some((mandi) => mandi.marketId === marketId) ? marketId : ""} onChange={(event) => chooseMarket(event.target.value)}>
+              <option value="">{featureText.selectMarket}</option>
+              {availableMandis.map((mandi) => <option value={mandi.marketId} key={mandi.marketId}>{mandi.mandi}</option>)}
+            </select>
+          </div>
+          {nearestMandis.length > 0 && (
+            <div className="nearest-mandis">
+              <strong>{t.nearby}</strong>
+              {nearestMandis.map((mandi) => (
+                <button type="button" key={mandi.marketId} onClick={() => chooseMarket(mandi.marketId)}>
+                  {mandi.market} · {mandi.distanceKm.toFixed(1)} km · ₹{formatPrice(mandi.modal_price)} · {mandi.arrival_date} · {mandi.source}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
         <motion.section
@@ -602,10 +912,15 @@ function App() {
         </motion.section>
 
         <section className="hero-folder">
+          <GlyphSwell
+            className="glyph-swell-accent"
+            colors={glyphSwellColors}
+            cell={16}
+          />
           <FrostedFolderLookbook
             title="Kisan Awaaz"
             subtitle="Voice mandi assistant"
-            line={`${selectedMarket.name} · Uttar Pradesh`}
+            line={selectedMarket ? `${selectedMarket.mandi} · ${selectedMarket.state}` : featureText.locationUnavailable}
             footer={language === "hi" ? "आज का भाव" : "Today's prices"}
             wordmark="Awaaz"
             tint="#9ccc65"
@@ -639,22 +954,22 @@ function App() {
         </section>
 
         <AnimatePresence>
-          {result && amount !== undefined && amount !== null && (
+          {displayCrop && visiblePrice && result?.market && amount !== undefined && amount !== null && (
             <motion.section
               className="price-card"
               initial={{ opacity: 0, y: prefersReducedMotion ? 0 : 35, scale: prefersReducedMotion ? 1 : 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ type: "spring", stiffness: 150, damping: 18 }}
-              key={`${result.crop.id}-${result.intent}-${result.market.id}`}
+              key={`${displayCrop.id}-${result.intent}-${result.market.id}`}
             >
               <div className="price-card-top">
                 <div className="crop-title">
                   <motion.span className="crop-emoji" initial={{ scale: 0.6, rotate: -10 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: "spring", stiffness: 240, damping: 10 }}>
-                    {result.crop.emoji}
+                    {displayCrop.emoji}
                   </motion.span>
-                  <span><small>{visiblePrice?.market} · {t.market}</small><strong>{t.crops[result.crop.id as keyof typeof t.crops]}</strong></span>
+                  <span><small>{visiblePrice.market} · {t.market}</small><strong>{t.crops[displayCrop.id as keyof typeof t.crops]}</strong></span>
                 </div>
-                <span className="today-tag">{result.intent === "yesterday" ? t.yesterday : result.intent === "best" ? t.best : t.today}</span>
+                <span className="today-tag">{result.intent === "yesterday_price" ? t.yesterday : t.today}</span>
               </div>
               <div className="price-number-row">
                 <strong className="price-number" key={amount}>
@@ -663,7 +978,7 @@ function App() {
                 <span className="price-unit">{t.perQuintal}</span>
               </div>
               {sourceNotice && <p className={`source-notice${visiblePrice?.isStale ? " stale" : ""}`}>{sourceNotice}</p>}
-              {result.intent !== "yesterday" && priceChange !== null && (
+              {priceChange !== null && (
                 <div className={`change-pill ${priceChange >= 0 ? "up" : "down"}`}>
                   <motion.span
                     animate={prefersReducedMotion ? undefined : { y: priceChange >= 0 ? [0, -3, 0] : [0, 3, 0] }}
@@ -671,42 +986,111 @@ function App() {
                   >
                     {priceChange >= 0 ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
                   </motion.span>
-                  ₹{formatPrice(Math.abs(priceChange))} {t.change}
+                  ₹{formatPrice(Math.abs(priceChange))} ({visiblePrice.changePercent?.toFixed(1) ?? "0"}%) {t.change}
                 </div>
               )}
               <div className="trend-row">
-                <div><small>{t.trend}</small><strong>{t.crops[result.crop.id as keyof typeof t.crops]} · ₹{formatPrice(result.price.today)}</strong></div>
-                <MiniTrend values={result.price.trend} />
+                <div><small>{t.trend}</small><strong>{t.crops[displayCrop.id as keyof typeof t.crops]} · ₹{formatPrice(visiblePrice.today)}</strong></div>
+                <MiniTrend values={visiblePrice.trend ?? []} />
               </div>
+              {displayBestMarket && (
               <div className="best-market-row">
                 <span className="best-market-icon">✦</span>
-                <span><small>{t.best}</small><strong>{result.bestMarket.market} · ₹{formatPrice(result.bestMarket.today)} / qtl</strong></span>
-                <button type="button" className="speak-answer" onClick={() => speakWithMetadata(t.todayReply(t.crops[result.crop.id as keyof typeof t.crops], result.price.market, formatPrice(result.price.today)), result.price)} aria-label={t.speak}><Volume2 size={17} /></button>
+                <span>
+                  <small>{t.best} · {displayBestMarket.arrival_date} · {displayBestMarket.source}</small>
+                  <strong>{displayBestMarket.market} · ₹{formatPrice(displayBestMarket.today)} / qtl</strong>
+                </span>
+                <button type="button" className="speak-answer" onClick={() => speakWithMetadata(t.todayReply(t.crops[displayCrop.id as keyof typeof t.crops], visiblePrice.market, formatPrice(visiblePrice.today)), visiblePrice)} aria-label={t.speak}><Volume2 size={17} /></button>
               </div>
+              )}
               <div className="card-actions">
                 <button type="button" className="alert-toggle" onClick={() => { setAlertOpen((value) => !value); setAlertMessage("") }}>
                   <Bell size={15} /> {t.alert}
                 </button>
-                <button type="button" className="refresh-button" onClick={() => void askQuestion(result.crop.name)}><RefreshCw size={14} /> {language === "hi" ? "ताज़ा करें" : "Refresh"}</button>
+                <button type="button" className="refresh-button" onClick={() => void askQuestion(displayCrop.name)}><RefreshCw size={14} /> {language === "hi" ? "ताज़ा करें" : "Refresh"}</button>
               </div>
               {alertOpen && (
                 <form className="alert-form" onSubmit={(event) => void saveAlert(event)}>
                   <span>₹</span>
                   <input value={alertDraft} onChange={(event) => setAlertDraft(event.target.value)} inputMode="numeric" type="number" min="1" placeholder={language === "hi" ? "लक्ष्य भाव" : "Target price"} aria-label={language === "hi" ? "लक्ष्य भाव" : "Target price"} required />
-                  <button type="submit">{language === "hi" ? "लगाएँ" : "Set alert"}</button>
+                  <select value={alertDirection} onChange={(event) => setAlertDirection(event.target.value === "below" ? "below" : "above")} aria-label={language === "hi" ? "भाव की दिशा" : "Price direction"}>
+                    <option value="above">{language === "hi" ? "इससे ऊपर" : "At or above"}</option>
+                    <option value="below">{language === "hi" ? "इससे नीचे" : "At or below"}</option>
+                  </select>
+                  <button type="submit">{language === "hi" ? "जारी रखें" : "Continue"}</button>
                   <button type="button" className="close-alert" onClick={() => setAlertOpen(false)} aria-label="Close"><X size={15} /></button>
                 </form>
+              )}
+              {pendingAlert && (
+                <div className="alert-confirmation">
+                  <p>{featureText.confirm(t.crops[pendingAlert.cropId as keyof typeof t.crops], formatPrice(pendingAlert.threshold), pendingAlert.direction)}</p>
+                  <div className="confirmation-buttons">
+                    <button type="button" onClick={() => void confirmAlert()}>{featureText.yes}</button>
+                    <button type="button" className="confirmation-no" onClick={() => setPendingAlert(null)}>{featureText.no}</button>
+                  </div>
+                </div>
               )}
               {alertMessage && <p className="alert-success"><Bell size={13} /> {alertMessage}</p>}
             </motion.section>
           )}
         </AnimatePresence>
 
+        {result?.ranking && (
+          <section className="ranking-card">
+            <h2>{language === "hi" ? "मंडी भाव की तुलना" : "Mandi price comparison"}</h2>
+            <div className="rank-columns">
+              {[
+                { label: language === "hi" ? (result.intent.includes("lowest") ? "सबसे कम" : "सबसे ज़्यादा") : (result.intent.includes("lowest") ? "Lowest" : "Highest"), rows: result.ranking.top ?? result.ranking.rows.slice(0, 5) },
+                { label: language === "hi" ? (result.intent.includes("lowest") ? "सबसे ज़्यादा" : "सबसे कम") : (result.intent.includes("lowest") ? "Highest" : "Lowest"), rows: result.ranking.bottom ?? result.ranking.rows.slice(-5).reverse() },
+              ].map((group) => (
+                <div className="rank-group" key={group.label}>
+                  <h3>{group.label}</h3>
+                  {group.rows.slice(0, 5).map((row, index) => (
+                    <div className="rank-row" key={`${row.marketId ?? row.market}-${row.cropId}-${index}`}>
+                      <span>{row.market ?? row.commodity} <small>{row.distanceKm !== null && row.distanceKm !== undefined ? `${row.distanceKm.toFixed(1)} km` : ""}</small></span>
+                      <strong>₹{formatPrice(row.modal_price)}</strong>
+                      <small>{row.arrival_date}</small>
+                      <small>{row.source}</small>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+            {(result.intent === "highest_crop" || result.intent === "lowest_crop") && (
+              <p className="rank-note">{language === "hi" ? "अलग-अलग फसलों का भाव गुणवत्ता के कारण सीधे तुलनीय नहीं है; सभी भाव प्रति क्विंटल हैं।" : "Different crops are not comparable by quality; all prices are per quintal."}</p>
+            )}
+          </section>
+        )}
+
+        {triggeredAlerts.map((alert) => (
+          <section className="triggered-banner" role="status" key={alert.id}>
+            <Bell size={18} />
+            <div className="triggered-copy">
+              <span>{featureText.triggered(
+                t.crops[alert.crop_id as keyof typeof t.crops] ?? alert.crop,
+                alert.mandi,
+                formatPrice(alert.triggered_price ?? alert.modal_price ?? alert.target_price),
+              )}</span>
+              <small>
+                {language === "hi" ? "लक्ष्य" : "Target"} ₹{formatPrice(alert.target_price)}
+                {alert.triggered_date || alert.date ? ` · ${formatSourceDate(alert.triggered_date ?? alert.date!, language)}` : ""}
+                {alert.triggered_source ?? alert.source ? ` · ${alert.triggered_source ?? alert.source}` : ""}
+              </small>
+            </div>
+            <button type="button" onClick={() => setTriggeredAlerts((current) => current.filter((entry) => entry.id !== alert.id))} aria-label={featureText.no}><X size={15} /></button>
+          </section>
+        ))}
+
         {alerts.length > 0 && (
           <section className="alerts-section">
             <div className="alerts-heading"><Bell size={14} /> {t.alert} <span>{alerts.length}</span></div>
             <div className="alert-chips">
-              {alerts.slice(0, 4).map((alert) => <span className="alert-chip" key={alert.id}>{t.crops[alert.cropId as keyof typeof t.crops] ?? alert.crop} · ₹{formatPrice(alert.threshold)}</span>)}
+              {alerts.map((alert) => (
+                <span className="alert-chip" key={alert.id}>
+                  {t.crops[alert.crop_id as keyof typeof t.crops] ?? alert.crop} · {language === "hi" ? "लक्ष्य" : "Target"} ₹{formatPrice(alert.target_price)} {alert.direction === "above" ? featureText.directionAbove : featureText.directionBelow}
+                  <button type="button" onClick={() => void removeAlert(alert.id)} aria-label={`${featureText.no} ${alert.crop}`}><Trash2 size={13} /></button>
+                </span>
+              ))}
             </div>
           </section>
         )}

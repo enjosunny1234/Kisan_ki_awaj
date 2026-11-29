@@ -5,17 +5,27 @@ import cron from "node-cron"
 import path from "node:path"
 import { config } from "./config.js"
 import { db } from "./database.js"
-import { getSampleDataset, marketFromId, resolveCrop } from "./data-source.js"
-import { compareCropPrices, listCropPrices, readPrice, readPriceHistory } from "./prices.js"
-import { syncMandiPrices } from "./sync.js"
+import { getSampleDataset, resolveCrop } from "./data-source.js"
+import { findMandiId, parseIntent } from "./intent-parser.js"
+import {
+  createPriceAlert,
+  deletePriceAlert,
+  findNearestMandis,
+  getHistory,
+  listPriceAlerts,
+  listSavedLocations,
+  rankCrops,
+  rankPrices,
+  toPublicPrice,
+} from "./market-services.js"
+import { compareCropPrices, listCropPrices, readPrice } from "./prices.js"
+import { indiaDate, syncMandiPrices } from "./sync.js"
 
 const app = express()
 const dataset = getSampleDataset()
-const alerts = []
 const queryCache = new Map()
 const cacheDurationMs = 5 * 60 * 1000
 let activeSync = null
-
 const marketAliases = {
   budaun: ["budaun", "badaun", "बदायूं", "बदायूँ"],
   bareilly: ["bareilly", "बरेली"],
@@ -26,12 +36,10 @@ const marketAliases = {
   aligarh: ["aligarh", "अलीगढ़", "अलीगढ"],
   moradabad: ["moradabad", "मुरादाबाद"],
 }
-const followUpWords = new Set([
-  "price", "prices", "rate", "rates", "bhav", "bhaav", "bhao", "daam", "dam",
-  "today", "yesterday", "kal", "aaj", "ka", "ki", "ke", "kya", "kitna", "kitne",
-  "batao", "bataye", "what", "is", "the", "of", "for", "me", "my", "how", "much",
-  "and", "about", "it", "same", "tell", "भाव", "कीमत", "आज", "कल", "बताओ",
-  "बताइए", "कितना", "कितने", "का", "की", "के", "मंडी",
+const genericMarketWords = new Set([
+  "a", "an", "the", "my", "nearby", "local", "nearest", "mandi", "market", "price", "rate", "rates",
+  "bhav", "bhaav", "mein", "में", "मंडी", "बाजार", "पास", "की", "ka", "ki",
+  "up", "uttar", "pradesh", "उत्तर", "प्रदेश", "यूपी", "पूरे", "district", "state",
 ])
 
 app.use(express.json({ limit: "16kb" }))
@@ -64,36 +72,64 @@ function clearCache() {
   queryCache.clear()
 }
 
-function normalizeText(value) {
-  return String(value ?? "").toLocaleLowerCase("en-IN").normalize("NFC").replace(/[।?!,]/g, " ")
-}
-
-function findCrop(text, contextCrop) {
-  const matchedCrop = resolveCrop(text)
-  if (matchedCrop) return matchedCrop
-  const words = normalizeText(text).split(/\s+/).filter(Boolean)
-  const isFollowUp = words.length > 0 && words.every((word) => followUpWords.has(word) || /^\d+$/.test(word))
-  return isFollowUp ? dataset.crops.find((crop) => crop.id === contextCrop) ?? null : null
-}
-
-function findMarket(text, contextMarket) {
-  const normalized = normalizeText(text)
-  for (const [marketId, aliases] of Object.entries(marketAliases)) {
-    if (aliases.some((alias) => normalized.includes(normalizeText(alias)))) return marketFromId(marketId)
+function knownMarketId(value) {
+  const valueNormalized = String(value ?? "").toLocaleLowerCase("en-IN").normalize("NFC").trim()
+  for (const [id, aliases] of Object.entries(marketAliases)) {
+    if (id === valueNormalized || aliases.includes(valueNormalized)) return id
   }
-  return marketFromId(contextMarket ?? "budaun")
+  return null
 }
 
-function findIntent(text) {
-  const normalized = normalizeText(text)
-  if (/alert|notify|remind|अलर्ट|सूचना|बता देना|2500|२\d{3}/i.test(normalized)) return "alert"
-  if (/yesterday|kal|बीते|कल का|कल के|पिछले दिन/i.test(normalized)) return "yesterday"
-  if (/best|highest|more|ज़्यादा|ज्यादा|अधिक|कहाँ|कहां|kaunsi mandi|किस मंडी/i.test(normalized)) return "best"
-  return "today"
+function savedMarket(value) {
+  if (!value) return null
+  const knownId = knownMarketId(value)
+  const query = db.prepare(`
+    SELECT market_key AS id, market AS name, state, district
+    FROM mandi_prices WHERE market_key = ? OR lower(market) = lower(?)
+    ORDER BY date DESC LIMIT 1
+  `)
+  return query.get(knownId ?? String(value), String(value)) ?? null
 }
 
-function resolveMarketParam(value) {
-  return marketFromId(value)
+function resolveMarket(text, preferredMarket) {
+  const explicitKnownId = findMandiId(text)
+  if (explicitKnownId) {
+    return savedMarket(explicitKnownId)
+  }
+  const rows = db.prepare(`
+    SELECT market_key AS id, market AS name, state, district FROM mandi_prices
+    ORDER BY LENGTH(market) DESC
+  `).all()
+  const normalized = String(text).toLocaleLowerCase("en-IN").normalize("NFC")
+  const named = rows.find((row) => normalized.includes(row.name.toLocaleLowerCase("en-IN")))
+  if (named) return named
+  const placeCandidates = [
+    normalized.match(/\b(?:in|at)\s+([\p{L}\p{M}-]+)/u)?.[1],
+    normalized.match(/([\p{L}\p{M}-]+)\s+mandi\b/u)?.[1],
+    normalized.match(/([\p{L}\p{M}-]+)\s+में/u)?.[1],
+  ].filter(Boolean)
+  if (placeCandidates.some((candidate) => (
+    !genericMarketWords.has(candidate) && !resolveCrop(candidate)
+  ))) return null
+  return savedMarket(preferredMarket)
+}
+
+function includeAlertPriceMetadata(alert) {
+  const latest = db.prepare(`
+    SELECT date, arrival_date, source, modal_price FROM mandi_prices
+    WHERE crop_id = ? AND market_key = ? ORDER BY date DESC LIMIT 1
+  `).get(alert.crop_id, alert.market_key)
+  const date = alert.triggered_date ?? latest?.date ?? null
+  const arrivalDate = alert.triggered_arrival_date ?? latest?.arrival_date ?? null
+  const source = alert.triggered_source ?? latest?.source ?? null
+  return {
+    ...alert,
+    modal_price: alert.triggered_price ?? latest?.modal_price ?? null,
+    date,
+    arrival_date: arrivalDate,
+    source,
+    isStale: date ? date < indiaDate() : true,
+  }
 }
 
 function getPrice(crop, marketKey) {
@@ -104,8 +140,16 @@ function getCompare(crop) {
   return cached(`compare:${crop.id}`, () => compareCropPrices(crop))
 }
 
-function getHistory(crop, marketKey) {
-  return cached(`history:${crop.id}:${marketKey}`, () => readPriceHistory(crop, marketKey))
+function finiteCoordinate(value) {
+  if (value === undefined || value === null || value === "") return null
+  const coordinate = Number(value)
+  return Number.isFinite(coordinate) ? coordinate : null
+}
+
+function validCoordinatePair(latitude, longitude) {
+  return latitude !== null && longitude !== null
+    && latitude >= -90 && latitude <= 90
+    && longitude >= -180 && longitude <= 180
 }
 
 async function triggerSync() {
@@ -133,9 +177,7 @@ app.post("/api/admin/sync", adminLimiter, async (request, response) => {
   if (!config.adminSyncSecret) {
     return response.status(503).json({ error: "Admin sync is disabled. Set ADMIN_SYNC_SECRET in .env." })
   }
-  if (!safeEqualSecret(request.get("x-admin-secret"))) {
-    return response.status(401).json({ error: "Unauthorized." })
-  }
+  if (!safeEqualSecret(request.get("x-admin-secret"))) return response.status(401).json({ error: "Unauthorized." })
   const result = await triggerSync()
   return response.status(result.errors.length ? 502 : 200).json(result)
 })
@@ -144,89 +186,282 @@ app.use("/api", publicLimiter)
 
 app.get("/api/health", (_request, response) => response.json({ status: "ok", storage: "sqlite" }))
 
+app.get("/api/locations", (_request, response) => {
+  const locations = listSavedLocations(db).map((location) => {
+    const latest = db.prepare(`
+      SELECT date, arrival_date, source FROM mandi_prices
+      WHERE market_key = ? ORDER BY date DESC LIMIT 1
+    `).get(location.marketId)
+    const coordinates = db.prepare("SELECT latitude, longitude FROM mandi_locations WHERE market_key = ?").get(location.marketId)
+    return {
+      ...location,
+      latitude: coordinates?.latitude ?? null,
+      longitude: coordinates?.longitude ?? null,
+      date: latest.date,
+      arrival_date: latest.arrival_date,
+      source: latest.source,
+      isStale: latest.date < indiaDate(),
+    }
+  })
+  response.json(locations)
+})
+
 app.get("/api/price", (request, response) => {
   const crop = resolveCrop(request.query.crop)
-  const market = resolveMarketParam(request.query.market)
-  if (!crop || !market) return response.status(400).json({ error: "A supported crop and market are required." })
+  const market = savedMarket(request.query.market)
+  if (!crop || !market) return response.status(400).json({ error: "Choose a supported crop and a mandi with saved data." })
   const price = getPrice(crop, market.id)
-  if (!price) return response.status(404).json({ error: "No saved or sample price is available for that crop and market." })
+  if (!price) return response.status(404).json({ error: "No saved price is available for that crop and mandi." })
   return response.json(price)
 })
 
 app.get("/api/compare", (request, response) => {
   const crop = resolveCrop(request.query.crop)
   if (!crop) return response.status(400).json({ error: "A supported crop is required." })
-  return response.json(getCompare(crop))
+  const comparison = getCompare(crop)
+  return response.json({
+    ...comparison,
+    arrival_date: comparison.arrival_date,
+    source: comparison.source,
+    isStale: comparison.isStale,
+  })
 })
 
 app.get("/api/history", (request, response) => {
   const crop = resolveCrop(request.query.crop)
-  const market = resolveMarketParam(request.query.market)
-  if (!crop || !market) return response.status(400).json({ error: "A supported crop and market are required." })
-  const history = getHistory(crop, market.id)
-  if (!history.samplePrice && history.history.length === 0) {
-    return response.status(404).json({ error: "No saved history is available for that crop and market." })
+  const market = savedMarket(request.query.mandi ?? request.query.market)
+  if (!crop || !market) return response.status(400).json({ error: "A supported crop and saved mandi are required." })
+  const history = getHistory(db, crop.id, market.id, indiaDate())
+  if (!history.history.length) return response.status(404).json({ error: "No saved history is available for that crop and mandi." })
+  return response.json({ cropId: crop.id, market: market.name, ...history })
+})
+
+app.get("/api/nearby-mandis", (request, response) => {
+  const lat = finiteCoordinate(request.query.lat)
+  const lng = finiteCoordinate(request.query.lng)
+  const crop = request.query.crop ? resolveCrop(request.query.crop) : null
+  if (!validCoordinatePair(lat, lng) || (request.query.crop && !crop)) {
+    return response.status(400).json({ error: "Valid coordinates and, if supplied, a supported crop are required." })
   }
-  return response.json(history)
+  const rows = findNearestMandis(db, lat, lng, crop?.id, indiaDate())
+  const first = rows[0]
+  return response.json({
+    rows,
+    date: first?.date ?? null,
+    arrival_date: first?.arrival_date ?? null,
+    source: first?.source ?? null,
+    isStale: first?.isStale ?? true,
+  })
+})
+
+app.get("/api/rank", (request, response) => {
+  const crop = resolveCrop(request.query.crop)
+  if (!crop) return response.status(400).json({ error: "A supported crop is required." })
+  const scope = String(request.query.scope ?? "nearby")
+  const radius = request.query.radius === undefined ? 100 : finiteCoordinate(request.query.radius)
+  const lat = finiteCoordinate(request.query.lat)
+  const lng = finiteCoordinate(request.query.lng)
+  if (!["nearby", "district", "state"].includes(scope)) {
+    return response.status(400).json({ error: "Scope must be nearby, district, or state." })
+  }
+  if (radius === null || radius < 1 || radius > 1000) {
+    return response.status(400).json({ error: "Radius must be between 1 and 1000 km." })
+  }
+  if (scope === "nearby" && !validCoordinatePair(lat, lng)) {
+    return response.status(400).json({ error: "Location is required for nearby rankings.", code: "LOCATION_REQUIRED" })
+  }
+  const ranked = rankPrices(db, {
+    cropId: crop.id,
+    scope,
+    order: request.query.order === "lowest" ? "lowest" : "highest",
+    lat,
+    lng,
+    radius,
+    state: request.query.state ? String(request.query.state) : undefined,
+    district: request.query.district ? String(request.query.district) : undefined,
+    today: indiaDate(),
+  })
+  return response.json({
+    ...ranked,
+    cropId: crop.id,
+    unit: "rupees per quintal",
+    date: ranked.top[0]?.date ?? null,
+    arrival_date: ranked.top[0]?.arrival_date ?? null,
+    source: ranked.top[0]?.source ?? null,
+    isStale: ranked.top[0]?.isStale ?? true,
+  })
+})
+
+app.get("/api/rank-crops", (request, response) => {
+  const market = savedMarket(request.query.mandi ?? request.query.market)
+  if (!market) return response.status(400).json({ error: "Choose a mandi with saved data." })
+  const ranked = rankCrops(db, {
+    marketKey: market.id,
+    order: request.query.order === "lowest" ? "lowest" : "highest",
+    today: indiaDate(),
+  })
+  const rows = ranked.rows.map((row) => toPublicPrice(row, indiaDate()))
+  const top = rows.slice(0, 5)
+  const bottom = rows.slice(-5).reverse()
+  return response.json({
+    rows,
+    top,
+    bottom,
+    date: top[0]?.date ?? null,
+    arrival_date: top[0]?.arrival_date ?? null,
+    source: top[0]?.source ?? null,
+    isStale: top[0]?.isStale ?? true,
+    note: "Different crops are not comparable by quality; all prices are rupees per quintal.",
+  })
 })
 
 app.get("/api/prices", (request, response) => {
-  const marketFilter = request.query.market ? resolveMarketParam(request.query.market) : null
-  if (request.query.market && !marketFilter) return response.status(400).json({ error: "Unknown market." })
-  const markets = marketFilter ? [marketFilter] : dataset.markets
-  const cropId = request.query.crop ? resolveCrop(request.query.crop)?.id : null
-  if (request.query.crop && !cropId) return response.status(400).json({ error: "Unknown crop." })
-  const cacheKey = `prices:${marketFilter?.id ?? "all"}:${cropId ?? "all"}`
-  const prices = cached(cacheKey, () => markets
-    .flatMap((market) => listCropPrices(market.id))
-    .filter((price) => !cropId || price.cropId === cropId))
+  const market = request.query.market ? savedMarket(request.query.market) : null
+  if (request.query.market && !market) return response.status(400).json({ error: "Choose a mandi with saved data." })
+  const crop = request.query.crop ? resolveCrop(request.query.crop) : null
+  if (request.query.crop && !crop) return response.status(400).json({ error: "Unknown crop." })
+  const prices = market
+    ? listCropPrices(market.id).filter((price) => !crop || price.cropId === crop.id)
+    : []
   return response.json(prices)
 })
 
 app.post("/api/query", (request, response) => {
   const text = typeof request.body?.text === "string" ? request.body.text.trim().slice(0, 500) : ""
   if (!text) return response.status(400).json({ error: "Please include a question to look up." })
-  const crop = findCrop(text, request.body?.contextCrop)
-  if (!crop) return response.status(404).json({ error: "I couldn't find that crop. Try wheat, rice, mustard, or potato." })
-  const market = findMarket(text, request.body?.contextMarket)
-  const price = getPrice(crop, market.id)
-  if (!price) return response.status(404).json({ error: "No saved or sample price is available for that crop and market." })
+  const parsed = parseIntent(text, { crop: request.body?.contextCrop, marketId: request.body?.contextMarket })
+  const crop = resolveCrop(text) ?? dataset.crops.find((entry) => entry.id === parsed.crop) ?? null
+  const market = resolveMarket(text, request.body?.contextMarket)
 
-  const intent = findIntent(text)
-  if (intent === "yesterday" && price.yesterday === null) {
-    return response.status(404).json({ error: "No saved price is available for the previous market day yet.", code: "NO_YESTERDAY" })
+  if (parsed.intent === "list_alerts") {
+    return response.json({ intent: parsed.intent, alerts: listPriceAlerts(db).map(includeAlertPriceMetadata) })
   }
-  const threshold = Number(text.match(/(?:₹|rs\.?\s*)?(\d{3,6})/i)?.[1] ?? 0)
+  if (parsed.intent === "delete_alert") {
+    const alert = listPriceAlerts(db)[0]
+    if (!alert || !deletePriceAlert(db, alert.id)) return response.status(404).json({ error: "There are no active alerts to remove." })
+    return response.json({ intent: parsed.intent, deleted: alert.id })
+  }
+  if (parsed.intent === "change_location") {
+    if (!market) return response.status(404).json({ error: "Name a mandi that has saved synchronized data.", code: "UNKNOWN_MANDI" })
+    return response.json({ intent: parsed.intent, market: { id: market.id, name: market.name, state: market.state, district: market.district } })
+  }
+  if (parsed.intent === "repeat" || parsed.intent === "help") return response.json({ intent: parsed.intent })
+  if (!market) return response.status(404).json({ error: "Choose your mandi or name one with saved data.", code: "UNKNOWN_MANDI" })
+
+  if (["highest_crop", "lowest_crop"].includes(parsed.intent)) {
+    const result = rankCrops(db, {
+      marketKey: market.id,
+      order: parsed.intent === "lowest_crop" ? "lowest" : "highest",
+      today: indiaDate(),
+    })
+    const publicRows = result.rows.map((row) => toPublicPrice(row, indiaDate()))
+    return response.json({
+      intent: parsed.intent,
+      market: { id: market.id, name: market.name },
+      ranking: {
+        rows: publicRows,
+        top: publicRows.slice(0, 5),
+        bottom: publicRows.slice(-5).reverse(),
+      },
+    })
+  }
+  if (!crop) return response.status(404).json({ error: "I couldn't identify that crop. Please say a supported crop name.", code: "UNKNOWN_CROP" })
+
+  if (["highest_mandi", "lowest_mandi", "best_nearby"].includes(parsed.intent)) {
+    const stateScope = /poore up|पूरे यूपी|पूरे उत्तर प्रदेश|state.?wide|all of up/i.test(text)
+    const districtScope = !stateScope && /district|जिले|जिला/i.test(text)
+    const scope = stateScope ? "state" : districtScope ? "district" : "nearby"
+    const lat = finiteCoordinate(request.body?.lat)
+    const lng = finiteCoordinate(request.body?.lng)
+    if (scope === "nearby" && !validCoordinatePair(lat, lng)) {
+      return response.status(400).json({ error: "Use your location to compare nearby mandis.", code: "LOCATION_REQUIRED" })
+    }
+    const ranked = rankPrices(db, {
+      cropId: crop.id,
+      order: parsed.intent === "lowest_mandi" ? "lowest" : "highest",
+      scope,
+      lat,
+      lng,
+      radius: 100,
+      state: scope === "state" ? "Uttar Pradesh" : districtScope ? market.state : undefined,
+      district: districtScope ? market.district : undefined,
+      today: indiaDate(),
+    })
+    return response.json({ intent: parsed.intent, crop: { id: crop.id, name: crop.name, emoji: crop.emoji }, ranking: ranked })
+  }
+  const price = getPrice(crop, market.id)
+  if (!price) return response.status(404).json({ error: "No saved price is available for that crop and mandi." })
+  if (parsed.intent === "yesterday_price" || parsed.intent === "trend") {
+    if (price.history.length < 2) {
+      return response.status(404).json({ error: "Yesterday's price is not saved yet.", code: "NO_YESTERDAY" })
+    }
+  }
+  if (parsed.intent === "set_alert") {
+    return response.json({
+      intent: parsed.intent,
+      threshold: parsed.threshold,
+      price,
+      crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
+      market: { id: market.id, name: market.name },
+      direction: /below|under|से कम|नीचे|घटे/i.test(text) ? "below" : "above",
+    })
+  }
+  if (parsed.intent === "trend") {
+    return response.json({
+      intent: parsed.intent,
+      price,
+      crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
+      market: { id: market.id, name: market.name },
+      history: price.history,
+    })
+  }
   const comparison = getCompare(crop)
   return response.json({
-    intent,
-    threshold: intent === "alert" ? threshold : null,
+    intent: parsed.intent,
+    threshold: null,
     price,
-    bestMarket: comparison.bestMarket ?? price,
+    bestMarket: comparison.bestMarket,
     crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
     market: { id: market.id, name: market.name },
   })
 })
 
-app.get("/api/alerts", (_request, response) => response.json(alerts))
+app.get("/api/alerts", (request, response) => {
+  const status = String(request.query.status ?? "active")
+  return response.json(listPriceAlerts(db, status).map(includeAlertPriceMetadata))
+})
 
 app.post("/api/alerts", (request, response) => {
-  const { cropId, marketId = "budaun", threshold } = request.body ?? {}
+  const { cropId, marketId, threshold, direction = "above" } = request.body ?? {}
   const crop = dataset.crops.find((entry) => entry.id === cropId)
-  const market = marketFromId(marketId)
+  const market = savedMarket(marketId)
   const target = Number(threshold)
-  if (!crop || !market || !Number.isFinite(target) || target < 1 || target > 1_000_000) {
-    return response.status(400).json({ error: "Choose a crop and a valid target price." })
+  if (!crop || !market || !Number.isFinite(target) || target < 1 || target > 1_000_000
+    || !["above", "below"].includes(direction)) {
+    return response.status(400).json({ error: "Choose a crop, saved mandi, valid target price, and direction." })
   }
-  const alert = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  const alert = createPriceAlert(db, {
     cropId: crop.id,
     crop: crop.name,
-    market: market.name,
-    threshold: target,
-  }
-  alerts.unshift(alert)
-  return response.status(201).json(alert)
+    marketKey: market.id,
+    mandi: market.name,
+    targetPrice: target,
+    direction,
+  })
+  return response.status(201).json(includeAlertPriceMetadata(alert))
+})
+
+app.delete("/api/alerts/:id", (request, response) => {
+  const alertId = Number(request.params.id)
+  const alert = listPriceAlerts(db).find((entry) => entry.id === alertId)
+  if (!alert || !deletePriceAlert(db, alertId)) return response.status(404).json({ error: "Active alert not found." })
+  return response.json({
+    deleted: alertId,
+    date: null,
+    arrival_date: null,
+    source: null,
+    isStale: true,
+  })
 })
 
 if (process.env.NODE_ENV === "production" && !process.env.VERCEL) {
@@ -243,9 +478,7 @@ if (!process.env.VERCEL) {
     scheduleSync()
   })
 
-  cron.schedule("0 9,15 * * *", () => {
-    scheduleSync()
-  }, { timezone: "Asia/Kolkata" })
+  cron.schedule("0 9,15 * * *", () => scheduleSync(), { timezone: "Asia/Kolkata" })
 
   function scheduleSync() {
     void triggerSync().catch((error) => console.error(`[mandi-sync] ${error instanceof Error ? error.message : String(error)}`))

@@ -10,15 +10,15 @@
     { "id": "moradabad", "name": "Moradabad" }
   ],
   "crops": [
-    { "id": "wheat", "name": "Wheat", "emoji": "🌾", "base": 2450, "change": 30, "aliases": ["wheat", "gehu", "gehun", "gehoon", "गेहूं", "गेहूँ", "गेंहू", "ਕਣਕ", "गहू", "গম", "கோதுமை", "గోధుమ"] },
-    { "id": "rice", "name": "Rice", "emoji": "🍚", "base": 2180, "change": -15, "aliases": ["rice", "paddy", "dhan", "dhaan", "chawal", "chaawal", "चावल", "धान", "ਚੌਲ", "तांदूळ", "চাল", "அரிசி", "బియ్యం"] },
-    { "id": "mustard", "name": "Mustard", "emoji": "🌼", "base": 5650, "change": 45, "aliases": ["mustard", "sarson", "sarso", "सरसों", "सरसो", "ਸਰ੍ਹੋਂ", "मोहरी", "সরিষা", "கடுகு", "ఆవాలు"] },
-    { "id": "sugarcane", "name": "Sugarcane", "emoji": "🎋", "base": 365, "change": 5, "aliases": ["sugarcane", "sugar cane", "ganna", "ganne", "गन्ना", "गन्ने", "ਗੰਨਾ", "ऊस", "আখ", "கரும்பு", "చెరకు"] },
-    { "id": "potato", "name": "Potato", "emoji": "🥔", "base": 1320, "change": -35, "aliases": ["potato", "potatoes", "aloo", "aalu", "aalo", "aaloo", "alu", "आलू", "आलु", "ਆਲੂ", "बटाटा", "আলু", "உருளைக்கிழங்கு", "బంగాళాదుంప"] },
-    { "id": "onion", "name": "Onion", "emoji": "🧅", "base": 2460, "change": 60, "aliases": ["onion", "pyaz", "pyaaz", "piaz", "प्याज", "प्याज़", "ਪਿਆਜ਼", "कांदा", "পেঁয়াজ", "வெங்காயம்", "ఉల్లిపాయ"] },
-    { "id": "tomato", "name": "Tomato", "emoji": "🍅", "base": 1950, "change": 25, "aliases": ["tomato", "tomatoes", "tamatar", "tamaatar", "टमाटर", "ਟਮਾਟਰ", "टोमॅटो", "টমেটো", "தக்காளி", "టమాటా"] },
-    { "id": "maize", "name": "Maize", "emoji": "🌽", "base": 2240, "change": 20, "aliases": ["maize", "corn", "makka", "makai", "makkai", "मक्का", "ਮੱਕੀ", "मका", "ভুট্টা", "மக்காச்சோளம்", "మొక్కజొన్న"] },
-    { "id": "gram", "name": "Gram", "emoji": "🫘", "base": 5480, "change": -25, "aliases": ["gram", "chana", "channa", "chickpea", "चना", "ਛੋਲੇ", "हरभरा", "ছোলা", "கொண்டைக்கடலை", "శనగలు"] },
-    { "id": "bajra", "name": "Bajra", "emoji": "🌾", "base": 2620, "change": 10, "aliases": ["bajra", "bajaraa", "pearl millet", "बाजरा", "ਬਾਜਰਾ", "बाजरी", "বাজরা", "கம்பு", "సజ్జలు"] }
+    { "id": "wheat", "name": "Wheat", "emoji": "🌾", "aliases": ["wheat", "gehu", "gehun", "gehoon", "गेहूं", "गेहूँ", "गेंहू", "ਕਣਕ", "गहू", "গম", "கோதுமை", "గోధుమ"] },
+    { "id": "rice", "name": "Rice", "emoji": "🍚", "aliases": ["rice", "paddy", "dhan", "dhaan", "chawal", "chaawal", "चावल", "धान", "ਚੌਲ", "तांदूळ", "চাল", "அரிசி", "బియ్యం"] },
+    { "id": "mustard", "name": "Mustard", "emoji": "🌼", "aliases": ["mustard", "sarson", "sarso", "सरसों", "सरसो", "ਸਰ੍ਹੋਂ", "मोहरी", "সরিষা", "கடுகு", "ఆవాలు"] },
+    { "id": "sugarcane", "name": "Sugarcane", "emoji": "🎋", "aliases": ["sugarcane", "sugar cane", "ganna", "ganne", "गन्ना", "गन्ने", "ਗੰਨਾ", "ऊस", "আখ", "கரும்பு", "చెరకు"] },
+    { "id": "potato", "name": "Potato", "emoji": "🥔", "aliases": ["potato", "potatoes", "aloo", "aalu", "aalo", "aaloo", "alu", "आलू", "आलु", "ਆਲੂ", "बटाटा", "আলু", "உருளைக்கிழங்கு", "బంగాళాదుంప"] },
+    { "id": "onion", "name": "Onion", "emoji": "🧅", "aliases": ["onion", "pyaz", "pyaaz", "piaz", "प्याज", "प्याज़", "ਪਿਆਜ਼", "कांदा", "পেঁয়াজ", "வெங்காயம்", "ఉల్లిపాయ"] },
+    { "id": "tomato", "name": "Tomato", "emoji": "🍅", "aliases": ["tomato", "tomatoes", "tamatar", "tamaatar", "टमाटर", "ਟਮਾਟਰ", "टोमॅटो", "টমেটো", "தக்காளி", "టమాటా"] },
+    { "id": "maize", "name": "Maize", "emoji": "🌽", "aliases": ["maize", "corn", "makka", "makai", "makkai", "मक्का", "ਮੱਕੀ", "मका", "ভুট্টা", "மக்காச்சோளம்", "మొక్కజొన్న"] },
+    { "id": "gram", "name": "Gram", "emoji": "🫘", "aliases": ["gram", "chana", "channa", "chickpea", "चना", "ਛੋਲੇ", "हरभरा", "ছোলা", "கொண்டைக்கடலை", "శనగలు"] },
+    { "id": "bajra", "name": "Bajra", "emoji": "🌾", "aliases": ["bajra", "bajaraa", "pearl millet", "बाजरा", "ਬਾਜਰਾ", "बाजरी", "বাজরা", "கம்பு", "సజ్జలు"] }
   ]
 }

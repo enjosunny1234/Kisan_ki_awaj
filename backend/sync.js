@@ -1,27 +1,24 @@
 import { db } from "./database.js"
 import { config } from "./config.js"
 import { fetchMandiPrices } from "./data-source.js"
+import { seedKnownMandiLocations, triggerPriceAlerts } from "./market-services.js"
 
-const insertPrice = db.prepare(`
-  INSERT OR IGNORE INTO mandi_prices (
-    date, state, district, market, market_key, commodity, crop_id,
-    min_price, max_price, modal_price, arrival_date, source
-  ) VALUES (
-    @date, @state, @district, @market, @marketKey, @commodity, @cropId,
-    @minPrice, @maxPrice, @modalPrice, @arrivalDate, @source
-  )
-`)
-
-const insertRows = db.transaction((rows) => {
+function insertRows(database, rows) {
+  const insertPrice = database.prepare(`
+    INSERT OR IGNORE INTO mandi_prices (
+      date, state, district, market, market_key, commodity, crop_id,
+      min_price, max_price, modal_price, arrival_date, source
+    ) VALUES (
+      @date, @state, @district, @market, @marketKey, @commodity, @cropId,
+      @minPrice, @maxPrice, @modalPrice, @arrivalDate, @source
+    )
+  `)
+  return database.transaction((snapshotRows) => {
   let rowsAdded = 0
-  for (const row of rows) rowsAdded += insertPrice.run(row).changes
+  for (const row of snapshotRows) rowsAdded += insertPrice.run(row).changes
   return rowsAdded
-})
-
-const insertSyncLog = db.prepare(`
-  INSERT INTO sync_log (started_at, completed_at, status, rows_added, errors)
-  VALUES (?, ?, ?, ?, ?)
-`)
+  })(rows)
+}
 
 export function indiaDate() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -39,26 +36,32 @@ function redactedError(error) {
   return config.apiKey ? message.replaceAll(config.apiKey, "[redacted]") : message
 }
 
-export async function syncMandiPrices() {
+export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiPrices } = {}) {
   const startedAt = new Date().toISOString()
   let rowsAdded = 0
+  let triggeredAlerts = []
   const errors = []
 
   try {
-    const rows = await fetchMandiPrices({ apiKey: config.apiKey, resourceId: config.resourceId })
-    rowsAdded = insertRows(rows)
+    const rows = await fetchPrices({ apiKey: config.apiKey, resourceId: config.resourceId })
+    rowsAdded = insertRows(database, rows)
+    seedKnownMandiLocations(database)
 
     const cutoff = new Date(`${indiaDate()}T00:00:00.000Z`)
     cutoff.setUTCDate(cutoff.getUTCDate() - 90)
-    db.prepare("DELETE FROM mandi_prices WHERE date < ?").run(cutoff.toISOString().slice(0, 10))
+    database.prepare("DELETE FROM mandi_prices WHERE date < ?").run(cutoff.toISOString().slice(0, 10))
   } catch (error) {
     errors.push(redactedError(error))
   }
+  triggeredAlerts = triggerPriceAlerts(database)
 
   const completedAt = new Date().toISOString()
   const status = errors.length === 0 ? "success" : rowsAdded > 0 ? "partial" : "error"
-  const result = { startedAt, completedAt, status, rowsAdded, errors }
-  insertSyncLog.run(startedAt, completedAt, status, rowsAdded, JSON.stringify(errors))
+  const result = { startedAt, completedAt, status, rowsAdded, errors, triggeredAlerts: triggeredAlerts ?? [] }
+  database.prepare(`
+    INSERT INTO sync_log (started_at, completed_at, status, rows_added, errors)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(startedAt, completedAt, status, rowsAdded, JSON.stringify(errors))
   console.log(`[mandi-sync] ${JSON.stringify(result)}`)
   return result
 }

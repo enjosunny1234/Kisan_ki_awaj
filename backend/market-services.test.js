@@ -1,0 +1,125 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import Database from "better-sqlite3"
+import {
+  createPriceAlert,
+  deletePriceAlert,
+  findNearestMandis,
+  getHistory,
+  getSavedPrice,
+  haversineDistanceKm,
+  rankPrices,
+  seedKnownMandiLocations,
+} from "./market-services.js"
+import { indiaDate, syncMandiPrices } from "./sync.js"
+
+function makeDb() {
+  const db = new Database(":memory:")
+  db.exec(`
+    CREATE TABLE mandi_prices (
+      date TEXT, state TEXT, district TEXT, market TEXT, market_key TEXT,
+      commodity TEXT, crop_id TEXT, min_price REAL, max_price REAL,
+      modal_price REAL, arrival_date TEXT, source TEXT
+    );
+    CREATE TABLE mandi_locations (
+      market_key TEXT PRIMARY KEY, state TEXT, district TEXT, mandi TEXT,
+      latitude REAL, longitude REAL
+    );
+    CREATE TABLE price_alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, crop_id TEXT, crop TEXT, market_key TEXT, mandi TEXT,
+      target_price REAL, direction TEXT, status TEXT, created_at TEXT, triggered_at TEXT,
+      triggered_price REAL, triggered_date TEXT, triggered_arrival_date TEXT, triggered_source TEXT
+    );
+    CREATE TABLE sync_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT, completed_at TEXT,
+      status TEXT, rows_added INTEGER, errors TEXT
+    );
+  `)
+  return db
+}
+
+function insertPrice(db, { date, marketKey = "bareilly", price, cropId = "wheat" }) {
+  db.prepare(`
+    INSERT INTO mandi_prices VALUES (?, 'Uttar Pradesh', 'Bareilly', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(date, marketKey === "bareilly" ? "Bareilly" : "Agra", marketKey,
+    "Wheat", cropId, price - 5, price + 5, price, date, "Agmarknet via data.gov.in")
+}
+
+test("calculates Haversine distance and returns nearest saved mandi prices", () => {
+  const db = makeDb()
+  insertPrice(db, { date: "2026-11-29", marketKey: "bareilly", price: 2500 })
+  insertPrice(db, { date: "2026-11-29", marketKey: "agra", price: 2400 })
+  seedKnownMandiLocations(db)
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM mandi_locations").get().count, 2)
+  assert.ok(Math.abs(haversineDistanceKm(28.367, 79.4304, 28.367, 79.4304)) < 0.001)
+  const nearest = findNearestMandis(db, 28.37, 79.43, "wheat", "2026-11-29")
+  assert.equal(nearest[0].marketId, "bareilly")
+  assert.equal(nearest.length, 2)
+  db.close()
+})
+
+test("rankings exclude data older than three days and use quintal prices only", () => {
+  const db = makeDb()
+  insertPrice(db, { date: "2026-11-29", marketKey: "bareilly", price: 2520 })
+  insertPrice(db, { date: "2026-11-26", marketKey: "agra", price: 3000 })
+  const ranked = rankPrices(db, { cropId: "wheat", scope: "state", order: "highest", today: "2026-11-29" })
+  assert.deepEqual(ranked.rows.map((row) => row.marketId), ["bareilly"])
+  assert.equal(ranked.rows[0].unit, "rupees per quintal")
+  assert.equal(ranked.rows[0].modal_price, 2520)
+  db.close()
+})
+
+test("history reports honestly when fewer than two saved days exist", () => {
+  const db = makeDb()
+  insertPrice(db, { date: "2026-11-29", price: 2520 })
+  const history = getHistory(db, "wheat", "bareilly", "2026-11-29")
+  assert.equal(history.enoughHistory, false)
+  assert.equal(history.yesterday, null)
+  assert.deepEqual(history.trend, [2520])
+  db.close()
+})
+
+test("no quote is returned when SQLite has no saved snapshot", () => {
+  const db = makeDb()
+  assert.equal(getSavedPrice(db, "wheat", "bareilly", "2026-11-29"), null)
+  db.close()
+})
+
+test("saved alerts can be deleted and trigger when a sync inserts a crossing price", async () => {
+  const db = makeDb()
+  const above = createPriceAlert(db, {
+    cropId: "wheat", crop: "Wheat", marketKey: "bareilly", mandi: "Bareilly",
+    targetPrice: 2500, direction: "above",
+  }, "2026-11-28T00:00:00.000Z")
+  const below = createPriceAlert(db, {
+    cropId: "wheat", crop: "Wheat", marketKey: "bareilly", mandi: "Bareilly",
+    targetPrice: 2300, direction: "below",
+  }, "2026-11-28T00:00:00.000Z")
+  assert.equal(deletePriceAlert(db, below.id), true)
+  const date = indiaDate()
+  const result = await syncMandiPrices({
+    database: db,
+    fetchPrices: async () => [{
+      date,
+      state: "Uttar Pradesh",
+      district: "Bareilly",
+      market: "Bareilly",
+      marketKey: "bareilly",
+      commodity: "Wheat",
+      cropId: "wheat",
+      minPrice: 2515,
+      maxPrice: 2525,
+      modalPrice: 2520,
+      arrivalDate: date,
+      source: "Agmarknet via data.gov.in",
+    }],
+  })
+  const triggered = result.triggeredAlerts
+  assert.equal(result.status, "success")
+  assert.deepEqual(triggered.map((alert) => alert.id), [above.id])
+  assert.equal(triggered[0].status, "triggered")
+  assert.equal(triggered[0].triggered_price, 2520)
+  assert.equal(triggered[0].triggered_source, "Agmarknet via data.gov.in")
+  assert.equal(db.prepare("SELECT status FROM price_alerts WHERE id = ?").get(above.id).status, "triggered")
+  db.close()
+})
