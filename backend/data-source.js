@@ -5,6 +5,13 @@ import { fileURLToPath } from "node:url"
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const dataset = JSON.parse(readFileSync(path.join(directory, "data", "prices.json"), "utf8"))
 const aliases = new Map()
+const queryWordsToIgnore = new Set([
+  "price", "prices", "rate", "rates", "bhav", "bhaav", "bhao", "daam", "dam",
+  "mandi", "market", "today", "yesterday", "kal", "aaj", "ka", "ki", "ke",
+  "kya", "kitna", "kitne", "batao", "bataye", "batayiye", "please", "tell",
+  "what", "is", "the", "of", "for", "me", "my", "how", "much", "and",
+  "भाव", "कीमत", "आज", "कल", "बताओ", "बताइए", "कितना", "कितने", "का", "की", "के", "मंडी",
+])
 
 for (const crop of dataset.crops) {
   aliases.set(crop.id, crop)
@@ -31,11 +38,56 @@ function normalize(value) {
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
 }
 
+function editDistance(left, right) {
+  const previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    let diagonal = previous[0]
+    previous[0] = leftIndex
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      const above = previous[rightIndex]
+      previous[rightIndex] = Math.min(
+        previous[rightIndex] + 1,
+        previous[rightIndex - 1] + 1,
+        diagonal + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
+      )
+      diagonal = above
+    }
+  }
+  return previous[right.length]
+}
+
 export function resolveCrop(value) {
   const key = normalize(value)
   if (aliases.has(key)) return aliases.get(key)
   const words = ` ${key} `
-  return dataset.crops.find((crop) => crop.aliases.some((alias) => words.includes(` ${normalize(alias)} `))) ?? null
+  const exactMatch = dataset.crops.find((crop) => crop.aliases.some((alias) => words.includes(` ${normalize(alias)} `)))
+  if (exactMatch) return exactMatch
+
+  const queryWords = key.split(" ").filter((word) => word.length >= 4 && !queryWordsToIgnore.has(word))
+  let closestCrop = null
+  let closestDistance = Infinity
+  let tied = false
+  for (const crop of dataset.crops) {
+    for (const alias of crop.aliases) {
+      for (const aliasWord of normalize(alias).split(" ")) {
+        if (aliasWord.length < 4) continue
+        const maxDistance = aliasWord.length > 7 ? 2 : 1
+        for (const queryWord of queryWords) {
+          if (Math.abs(queryWord.length - aliasWord.length) > maxDistance) continue
+          const distance = editDistance(queryWord, aliasWord)
+          if (distance > maxDistance) continue
+          if (distance < closestDistance) {
+            closestCrop = crop
+            closestDistance = distance
+            tied = false
+          } else if (distance === closestDistance && closestCrop?.id !== crop.id) {
+            tied = true
+          }
+        }
+      }
+    }
+  }
+  return tied ? null : closestCrop
 }
 
 export function normalizeMarket(value) {

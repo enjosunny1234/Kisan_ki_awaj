@@ -26,6 +26,13 @@ const marketAliases = {
   aligarh: ["aligarh", "अलीगढ़", "अलीगढ"],
   moradabad: ["moradabad", "मुरादाबाद"],
 }
+const followUpWords = new Set([
+  "price", "prices", "rate", "rates", "bhav", "bhaav", "bhao", "daam", "dam",
+  "today", "yesterday", "kal", "aaj", "ka", "ki", "ke", "kya", "kitna", "kitne",
+  "batao", "bataye", "what", "is", "the", "of", "for", "me", "my", "how", "much",
+  "and", "about", "it", "same", "tell", "भाव", "कीमत", "आज", "कल", "बताओ",
+  "बताइए", "कितना", "कितने", "का", "की", "के", "मंडी",
+])
 
 app.use(express.json({ limit: "16kb" }))
 
@@ -62,7 +69,11 @@ function normalizeText(value) {
 }
 
 function findCrop(text, contextCrop) {
-  return resolveCrop(text) ?? dataset.crops.find((crop) => crop.id === contextCrop) ?? null
+  const matchedCrop = resolveCrop(text)
+  if (matchedCrop) return matchedCrop
+  const words = normalizeText(text).split(/\s+/).filter(Boolean)
+  const isFollowUp = words.length > 0 && words.every((word) => followUpWords.has(word) || /^\d+$/.test(word))
+  return isFollowUp ? dataset.crops.find((crop) => crop.id === contextCrop) ?? null : null
 }
 
 function findMarket(text, contextMarket) {
@@ -218,31 +229,35 @@ app.post("/api/alerts", (request, response) => {
   return response.status(201).json(alert)
 })
 
-if (process.env.NODE_ENV === "production") {
+if (process.env.NODE_ENV === "production" && !process.env.VERCEL) {
   const client = path.resolve(config.projectDirectory, "dist")
   app.use(express.static(client))
   app.get("/{*path}", (_request, response) => response.sendFile(path.join(client, "index.html")))
 }
 
-const server = app.listen(config.port, "0.0.0.0", () => {
-  console.log(`Kisan Awaaz API listening on ${config.port}; SQLite storage ready.`)
-  scheduleSync()
-})
+export { app }
 
-cron.schedule("0 9,15 * * *", () => {
-  scheduleSync()
-}, { timezone: "Asia/Kolkata" })
-
-function scheduleSync() {
-  void triggerSync().catch((error) => console.error(`[mandi-sync] ${error instanceof Error ? error.message : String(error)}`))
-}
-
-function closeServer() {
-  server.close(() => {
-    db.close()
-    process.exit(0)
+if (!process.env.VERCEL) {
+  const server = app.listen(config.port, "0.0.0.0", () => {
+    console.log(`Kisan Awaaz API listening on ${config.port}; SQLite storage ready.`)
+    scheduleSync()
   })
-}
 
-process.on("SIGINT", closeServer)
-process.on("SIGTERM", closeServer)
+  cron.schedule("0 9,15 * * *", () => {
+    scheduleSync()
+  }, { timezone: "Asia/Kolkata" })
+
+  function scheduleSync() {
+    void triggerSync().catch((error) => console.error(`[mandi-sync] ${error instanceof Error ? error.message : String(error)}`))
+  }
+
+  function closeServer() {
+    server.close(() => {
+      db.close()
+      process.exit(0)
+    })
+  }
+
+  process.on("SIGINT", closeServer)
+  process.on("SIGTERM", closeServer)
+}

@@ -9,6 +9,7 @@
     "dev:api": "node backend/server.js",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "node --test backend/*.test.js",
     "preview": "vite preview",
     "start": "NODE_ENV=production node backend/server.js"
   },

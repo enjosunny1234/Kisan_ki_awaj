@@ -12,6 +12,8 @@ export const config = {
   apiKey: process.env.API_KEY ?? "",
   resourceId: process.env.RESOURCE_ID ?? "",
   adminSyncSecret: process.env.ADMIN_SYNC_SECRET ?? "",
-  databasePath: path.resolve(process.env.DATABASE_PATH ?? path.join(backendDirectory, "data", "mandi.sqlite")),
+  databasePath: path.resolve(process.env.DATABASE_PATH ?? (
+    process.env.VERCEL ? path.join("/tmp", "kisan-fasal.sqlite") : path.join(backendDirectory, "data", "mandi.sqlite")
+  )),
   projectDirectory,
 }

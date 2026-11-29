@@ -57,6 +57,12 @@ curl -X POST http://localhost:3000/api/admin/sync \
 
 The endpoint returns its status, rows added, and any errors. Sync results are also written to SQLite's `sync_log` table and printed to the server console.
 
+## Deploy to Vercel
+
+Import this repository into Vercel and keep the detected build command (`npm run build`) and output directory (`dist`). The `vercel.json` routes `/api/*` to the Express serverless function and sends frontend routes to the Vite app. No separate Node server or cron job runs in Vercel; its SQLite database is temporary per function instance, so Vercel serves the labelled sample prices unless you add a persistent database and scheduled sync.
+
+Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables only if you later connect a persistent store and scheduled sync. Browser speech recognition requires microphone permission and a secure HTTPS deployment; use the language selector to choose the language you are speaking.
+
 ## API
 
 - `GET /api/price?crop=wheat&market=budaun` — latest saved quote (or labelled sample fallback), prior snapshot, and trend.
@@ -65,6 +71,8 @@ The endpoint returns its status, rows added, and any errors. Sync results are al
 - `POST /api/query` — existing voice-flow parser, now backed only by SQLite and the labelled sample fallback.
 - `POST /api/alerts` and `GET /api/alerts` — price alerts.
 - `POST /api/admin/sync` — protected manual sync.
+
+Crop lookup accepts the configured crop aliases in supported Indian languages and tolerates small spelling or speech-recognition errors. It cannot provide a reliable price for crops outside the dataset.
 
 Price records include `date`, `source`, and `isStale`, along with the source field names. Real quotes are stored in rupees per quintal. Public API endpoints have per-IP rate limits.
 
