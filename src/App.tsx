@@ -152,7 +152,7 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     locationUnavailable: "आज का सहेजा हुआ भाव उपलब्ध नहीं है।",
     locationPrompt: "राज्य, ज़िला और मंडी चुनें या अपनी लोकेशन इस्तेमाल करें।",
     locationPrivacy: "लोकेशन केवल इस डिवाइस पर रहती है और पास के सहेजे भाव खोजने में काम आती है।",
-    retry: "फिर प्रयास करें", directoryLoadError: "मंडी की सूची लोड नहीं हुई। फिर प्रयास करें।",
+    retry: "फिर प्रयास करें", directoryLoadError: "मंडी सूची लोड नहीं हुई। API के लिए npm run dev चलाकर फिर प्रयास करें।",
     noPriceToday: "आज का भाव उपलब्ध नहीं",
     showNearbyPrice: "पास की मंडी का भाव दिखाएँ",
     locationAnswer: (market) => `आपकी नज़दीकी मंडी ${market} है। वहाँ`,
@@ -173,7 +173,7 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     locationUnavailable: "No saved price is available today.",
     locationPrompt: "Choose a state, district and mandi, or use your location.",
     locationPrivacy: "Your location stays on this device and is used to find nearby saved prices.",
-    retry: "Try again", directoryLoadError: "The mandi list could not be loaded. Please retry.",
+    retry: "Try again", directoryLoadError: "The mandi list could not be loaded. Start the API with npm run dev, then retry.",
     noPriceToday: "No price today",
     showNearbyPrice: "Show nearby mandi price",
     locationAnswer: (market) => `Your nearby mandi is ${market}. There,`,
@@ -306,6 +306,12 @@ function formatPrice(value: number) {
   return new Intl.NumberFormat("en-IN").format(value)
 }
 
+function cropPromptFor(language: LanguageKey, market: string) {
+  return language === "hi"
+    ? `${market} मंडी में किस फसल का भाव चाहिए? फसल का नाम बोलें।`
+    : `Which crop's price do you want in ${market} mandi? Say the crop name.`
+}
+
 function formatSourceDate(date: string, language: LanguageKey) {
   const [year, month, day] = date.split("-").map(Number)
   return new Intl.DateTimeFormat(languages[language].speech, {
@@ -377,6 +383,8 @@ function App() {
   const [question, setQuestion] = useState("")
   const [result, setResult] = useState<QueryReply | null>(null)
   const [dailyPrices, setDailyPrices] = useState<Price[]>([])
+  const [dailyPricesLoading, setDailyPricesLoading] = useState(false)
+  const [dailyPricesError, setDailyPricesError] = useState("")
   const [folderOpen, setFolderOpen] = useState(false)
   const [alerts, setAlerts] = useState<PriceAlert[]>([])
   const [error, setError] = useState("")
@@ -390,6 +398,7 @@ function App() {
   const transcriptRef = useRef("")
   const recognitionErrorRef = useRef<string | null>(null)
   const lastAnswerRef = useRef("")
+  const priceRequestRef = useRef(0)
   const prefersReducedMotion = useReducedMotion()
   const t = languages[language]
   const featureText = feature(language)
@@ -481,13 +490,28 @@ function App() {
     }
   }, [language])
   const loadDailyPrices = useCallback(async () => {
+    const requestId = ++priceRequestRef.current
     if (!marketId) {
       setDailyPrices([])
+      setDailyPricesError("")
+      setDailyPricesLoading(false)
       return
     }
-    const response = await fetch(`/api/prices?market=${encodeURIComponent(marketId)}`)
-    if (!response.ok) throw new Error("Could not load today's mandi prices.")
-    setDailyPrices(await response.json() as Price[])
+    setDailyPrices([])
+    setDailyPricesLoading(true)
+    setDailyPricesError("")
+    try {
+      const response = await fetch(`/api/prices?market=${encodeURIComponent(marketId)}`)
+      if (!response.ok) throw new Error("Could not load mandi prices. Check the API connection and retry.")
+      const prices = await response.json() as Price[]
+      if (requestId === priceRequestRef.current) setDailyPrices(prices)
+    } catch (reason) {
+      if (requestId === priceRequestRef.current) {
+        setDailyPricesError(reason instanceof Error ? reason.message : "Could not load mandi prices.")
+      }
+    } finally {
+      if (requestId === priceRequestRef.current) setDailyPricesLoading(false)
+    }
   }, [marketId])
 
   useEffect(() => {
@@ -505,8 +529,8 @@ function App() {
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Reload prices when the selected mandi changes.
-    void loadDailyPrices().catch(reportLoadError)
-  }, [loadDailyPrices, reportLoadError])
+    void loadDailyPrices()
+  }, [loadDailyPrices])
 
   const focusLocationSelectors = useCallback(() => {
     document.getElementById("state-select")?.focus()
@@ -997,6 +1021,25 @@ function App() {
     }
   }
 
+  function handleMandiSelection(nextMarketId: string) {
+    chooseMarket(nextMarketId)
+    const mandi = locations.find((location) => location.marketId === nextMarketId)
+    if (!mandi) return
+    const prompt = cropPromptFor(language, mandi.mandi)
+    setQuestion("")
+    setError("")
+    lastAnswerRef.current = prompt
+    if (!("speechSynthesis" in window)) {
+      startListening()
+      return
+    }
+    window.speechSynthesis.cancel()
+    const utterance = new SpeechSynthesisUtterance(prompt)
+    utterance.lang = t.speech
+    utterance.onend = () => window.setTimeout(startListening, 250)
+    window.speechSynthesis.speak(utterance)
+  }
+
   function submitQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     void askQuestion(question)
@@ -1172,7 +1215,7 @@ function App() {
               aria-label={featureText.selectMarket}
               value={availableMandis.some((mandi) => mandi.marketId === marketId) ? marketId : ""}
               disabled={locationListLoading || Boolean(locationListError) || !districtFilter}
-              onChange={(event) => chooseMarket(event.target.value)}
+              onChange={(event) => handleMandiSelection(event.target.value)}
             >
               <option value="">{featureText.selectMarket}</option>
               {availableMandis.map((mandi) => (
@@ -1182,6 +1225,46 @@ function App() {
               ))}
             </select>
           </div>
+          {selectedMarket && (
+            <section className="selected-mandi-prices" aria-label={`${selectedMarket.mandi} prices`} aria-live="polite">
+              <div className="selected-mandi-prices-heading">
+                <h2>{language === "hi" ? `${selectedMarket.mandi} मंडी के भाव` : `${selectedMarket.mandi} mandi prices`}</h2>
+                <button type="button" onClick={() => void loadDailyPrices()} disabled={dailyPricesLoading}>
+                  {dailyPricesLoading ? "…" : language === "hi" ? "ताज़ा करें" : "Refresh"}
+                </button>
+              </div>
+              {dailyPricesLoading && <p role="status">{language === "hi" ? "भाव लोड हो रहे हैं…" : "Loading saved prices…"}</p>}
+              {dailyPricesError && (
+                <p className="selected-mandi-prices-message" role="alert">
+                  {dailyPricesError}
+                  <button type="button" onClick={() => void loadDailyPrices()}>{featureText.retry}</button>
+                </p>
+              )}
+              {!dailyPricesLoading && !dailyPricesError && dailyPrices.length === 0 && (
+                <p className="selected-mandi-prices-message">
+                  {language === "hi"
+                    ? `${selectedMarket.mandi} के लिए कोई सहेजा भाव नहीं है। लाइव भाव के लिए .env में API_KEY और RESOURCE_ID भरकर sync करें।`
+                    : `No saved prices for ${selectedMarket.mandi}. Set API_KEY and RESOURCE_ID in .env, then sync for live prices.`}
+                </p>
+              )}
+              {dailyPrices.length > 0 && (
+                <div className="market-prices-list">
+                  {dailyPrices.map((price) => (
+                    <article className="market-price-row" key={`${price.marketId}-${price.cropId}`}>
+                      <div>
+                        <strong>{t.crops[price.cropId as keyof typeof t.crops] ?? price.crop}</strong>
+                        <small>{price.arrival_date ?? price.date}{price.isStale ? ` · ${language === "hi" ? "पुराना भाव" : "stale"}` : ""}</small>
+                      </div>
+                      <div>
+                        <strong>₹{formatPrice(price.modal_price)}</strong>
+                        <small>{price.source} · {language === "hi" ? "प्रति क्विंटल" : "per quintal"}</small>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
           {selectedMarket && (!selectedMarket.hasRecentPrice || showNearbyHint) && (
             <div className="home-location-guidance">
               <p>
@@ -1199,7 +1282,7 @@ function App() {
             <div className="nearest-mandis">
               <strong>{t.nearby}</strong>
               {nearestMandis.map((mandi) => (
-                <button type="button" key={mandi.marketId} onClick={() => chooseMarket(mandi.marketId)}>
+                <button type="button" key={mandi.marketId} onClick={() => handleMandiSelection(mandi.marketId)}>
                   {mandi.hasRecentPrice ? "● " : ""}                  {mandi.market} · {mandi.distanceKm.toFixed(1)} km · {mandi.hasRecentPrice && mandi.modal_price !== null
                       ? `₹${formatPrice(mandi.modal_price)} · ${mandi.arrival_date ?? ""} · ${mandi.source ?? ""}`
                     : featureText.noPriceToday}
@@ -1251,7 +1334,13 @@ function App() {
               {status === "processing" ? <span className="seed-loader"><Leaf size={27} /></span> : status === "listening" ? <span className="mic-active"><Mic size={27} /></span> : <Mic size={27} />}
             </button>
           </div>
-          <p className="voice-prompt">{status === "listening" ? t.listening : status === "processing" ? t.processing : t.ask}</p>
+          <p className="voice-prompt">{status === "listening"
+            ? t.listening
+            : status === "processing"
+              ? t.processing
+              : selectedMarket && !result
+                ? cropPromptFor(language, selectedMarket.mandi)
+                : t.ask}</p>
           {status === "listening" && <p className="voice-hint">{language === "hi" ? "फसल या मंडी का नाम बोलें" : "Say a crop or mandi name"}</p>}
           {liveText && <p className="live-transcript">“{liveText}”</p>}
           <form className="question-form" onSubmit={submitQuestion}>

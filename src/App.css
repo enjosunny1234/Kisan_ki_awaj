@@ -415,6 +415,55 @@ input:focus-visible {
   color: #172a1d;
 }
 
+.selected-mandi-prices {
+  max-width: 500px;
+  margin: 10px auto 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(222, 238, 197, .2);
+  border-radius: 14px;
+  color: #edf4df;
+  background: rgba(19, 47, 31, .75);
+  text-align: left;
+}
+
+.selected-mandi-prices-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.selected-mandi-prices-heading h2 {
+  margin: 0;
+  font-size: 12px;
+}
+
+.selected-mandi-prices-heading button,
+.selected-mandi-prices-message button {
+  border: 1px solid rgba(191, 225, 148, .32);
+  border-radius: 8px;
+  padding: 5px 8px;
+  color: #edf4df;
+  background: rgba(210, 235, 179, .1);
+  font: inherit;
+  font-size: 9px;
+}
+
+.selected-mandi-prices-message {
+  margin: 8px 0 0;
+  color: rgba(239, 244, 224, .8);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.selected-mandi-prices-message button {
+  margin-left: 7px;
+}
+
+.selected-mandi-prices .market-prices-list {
+  max-height: 260px;
+}
+
 .nearest-mandis {
   display: flex;
   justify-content: center;
