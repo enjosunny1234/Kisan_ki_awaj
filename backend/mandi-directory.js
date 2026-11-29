@@ -4,6 +4,75 @@ import { fileURLToPath } from "node:url"
 
 const directoryPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "data", "mandi-locations.json")
 const rawDirectory = JSON.parse(readFileSync(directoryPath, "utf8"))
+const hindiMarketAliases = {
+  budaun: ["बदायूं", "बदायूँ", "बदायुन"],
+  bareilly: ["बरेली"],
+  agra: ["आगरा"],
+  lucknow: ["लखनऊ"],
+  kanpur: ["कानपुर", "कानपुर नगर"],
+  meerut: ["मेरठ"],
+  aligarh: ["अलीगढ़", "अलीगढ"],
+  moradabad: ["मुरादाबाद"],
+  mathura: ["मथुरा"],
+  varanasi: ["वाराणसी", "बनारस"],
+  prayagraj: ["प्रयागराज", "इलाहाबाद"],
+  gorakhpur: ["गोरखपुर"],
+  ghaziabad: ["गाजियाबाद", "गाज़ियाबाद"],
+  noida: ["नोएडा"],
+  etawah: ["इटावा"],
+  hardoi: ["हरदोई"],
+  shahjahanpur: ["शाहजहांपुर", "शाहजहाँपुर"],
+  sitapur: ["सीतापुर"],
+  azamgarh: ["आजमगढ़", "आज़मगढ़"],
+  bijnor: ["बिजनौर"],
+  bulandshahr: ["बुलंदशहर"],
+  firozabad: ["फिरोजाबाद", "फ़िरोज़ाबाद"],
+  jaunpur: ["जौनपुर"],
+  jhansi: ["झांसी", "झाँसी"],
+  mirzapur: ["मिर्जापुर", "मिर्ज़ापुर"],
+  muzaffarnagar: ["मुजफ्फरनगर", "मुज़फ्फरनगर"],
+  pilibhit: ["पीलीभीत"],
+  pratapgarh: ["प्रतापगढ़"],
+  raebareli: ["रायबरेली"],
+  rampur: ["रामपुर"],
+  saharanpur: ["सहारनपुर"],
+  sambhal: ["संभल"],
+  unnao: ["उन्नाव"],
+  ayodhya: ["अयोध्या", "फैजाबाद", "फ़ैज़ाबाद"],
+  allahabad: ["इलाहाबाद", "प्रयागराज"],
+  faizabad: ["फैजाबाद", "फ़ैज़ाबाद", "अयोध्या"],
+  deoria: ["देवरिया"],
+  ballia: ["बलिया"],
+  ghazipur: ["गाजीपुर", "ग़ाज़ीपुर"],
+  bahraich: ["बहराइच"],
+  gonda: ["गोंडा"],
+  barabanki: ["बाराबंकी"],
+  fatehpur: ["फतेहपुर"],
+  kasganj: ["कासगंज"],
+  mainpuri: ["मैनपुरी"],
+  lakhimpur: ["लखीमपुर"],
+  "lakhimpur kheri": ["लखीमपुर खीरी"],
+}
+const hindiDistrictAliases = {
+  "Agra": ["आगरा"],
+  "Aligarh": ["अलीगढ़", "अलीगढ"],
+  "Bareilly": ["बरेली"],
+  "Budaun": ["बदायूं", "बदायूँ"],
+  "Gautam Buddha Nagar": ["गौतम बुद्ध नगर"],
+  "Ghaziabad": ["गाजियाबाद", "गाज़ियाबाद"],
+  "Gorakhpur": ["गोरखपुर"],
+  "Hardoi": ["हरदोई"],
+  "Kanpur Dehat": ["कानपुर देहात"],
+  "Kanpur Nagar": ["कानपुर नगर"],
+  "Lucknow": ["लखनऊ"],
+  "Mathura": ["मथुरा"],
+  "Meerut": ["मेरठ"],
+  "Moradabad": ["मुरादाबाद"],
+  "Prayagraj": ["प्रयागराज", "इलाहाबाद"],
+  "Shahjahanpur": ["शाहजहांपुर", "शाहजहाँपुर"],
+  "Sitapur": ["सीतापुर"],
+  "Varanasi": ["वाराणसी", "बनारस"],
+}
 
 // Coordinates are approximate city/market-area centers, not surveyed market-yard
 // locations. Verify them with local market authorities before relying on them.
@@ -131,24 +200,93 @@ export function listMandis(database, state, district, today) {
 }
 
 export function findDirectoryMandi(text) {
-  const normalized = ` ${normalize(text)} `
-  const aliases = [
-    ["prayagraj", ["allahabad"]],
-    ["ayodhya", ["faizabad"]],
-    ["noida", ["gautam buddha nagar", "gautam buddh nagar"]],
-    ["budaun", ["badaun"]],
-  ]
-  for (const entry of mandiDirectory) {
-    const names = [entry.mandi, entry.marketKey]
-    for (const [marketKey, values] of aliases) {
-      if (marketKey === entry.marketKey) names.push(...values)
+  return findDirectoryMandiMatches(text)[0] ?? null
+}
+
+function editDistance(left, right) {
+  const previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    let diagonal = previous[0]
+    previous[0] = leftIndex
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      const above = previous[rightIndex]
+      previous[rightIndex] = Math.min(
+        previous[rightIndex] + 1,
+        previous[rightIndex - 1] + 1,
+        diagonal + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
+      )
+      diagonal = above
     }
-    if (names.some((name) => {
-      const key = normalize(name)
-      return key.length > 2 && normalized.includes(` ${key} `)
-    })) return entry
   }
-  return null
+  return previous[right.length]
+}
+
+export function findDirectoryMandiMatches(text) {
+  const normalizedText = normalize(text)
+  const paddedText = ` ${normalizedText} `
+  const tokens = normalizedText.split(" ").filter((token) => token.length >= 4)
+  const candidates = []
+  for (const entry of mandiDirectory) {
+    const aliases = [
+      entry.mandi,
+      entry.marketKey.replaceAll("-", " "),
+      ...(hindiMarketAliases[entry.marketKey] ?? []),
+    ].map(normalize)
+    let score = Infinity
+    for (const alias of aliases) {
+      if (alias.length < 3) continue
+      if (paddedText.includes(` ${alias} `)) {
+        score = 0
+        break
+      }
+      for (const aliasWord of alias.split(" ")) {
+        if (aliasWord.length < 4) continue
+        for (const token of tokens) {
+          if (Math.abs(token.length - aliasWord.length) > 2) continue
+          score = Math.min(score, editDistance(token, aliasWord))
+        }
+      }
+    }
+    if (score <= 2) candidates.push({ ...entry, matchScore: score })
+  }
+  if (!candidates.length) return []
+  const bestScore = Math.min(...candidates.map((entry) => entry.matchScore))
+  return candidates
+    .filter((entry) => entry.matchScore === bestScore)
+    .sort((left, right) => left.mandi.localeCompare(right.mandi))
+    .map(({ matchScore: _matchScore, ...entry }) => entry)
+}
+
+export function findDirectoryDistrictMatches(text) {
+  const normalizedText = normalize(text)
+  const paddedText = ` ${normalizedText} `
+  const tokens = normalizedText.split(" ").filter((token) => token.length >= 4)
+  const districts = [...new Set(mandiDirectory.map((entry) => `${entry.state}|${entry.district}`))]
+    .map((key) => {
+      const [state, district] = key.split("|")
+      const aliases = [district, ...(hindiDistrictAliases[district] ?? [])].map(normalize)
+      let score = Infinity
+      for (const alias of aliases) {
+        if (paddedText.includes(` ${alias} `)) {
+          score = 0
+          break
+        }
+        for (const aliasWord of alias.split(" ")) {
+          if (aliasWord.length < 4) continue
+          for (const token of tokens) {
+            if (Math.abs(token.length - aliasWord.length) > 2) continue
+            score = Math.min(score, editDistance(token, aliasWord))
+          }
+        }
+      }
+      return { state, district, score }
+    })
+    .filter((entry) => entry.score <= 2)
+  if (!districts.length) return []
+  const bestScore = Math.min(...districts.map((entry) => entry.score))
+  return districts
+    .filter((entry) => entry.score === bestScore)
+    .sort((left, right) => left.district.localeCompare(right.district))
 }
 
 export function matchDirectoryMandi(state, mandi) {

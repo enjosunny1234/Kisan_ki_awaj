@@ -11,6 +11,7 @@ A mobile-first, voice-first mandi price assistant for farmers. Speech recognitio
 - Persistent above/below price alerts with voice confirmation, active alert chips, and triggered-alert banners/notifications.
 - A static mandi directory, independent of price-sync availability, with state/district/mandi selectors and approximate coordinates.
 - Geolocation-based nearest mandi suggestions, recent-price indicators, and nearby-price fallback.
+- Single saved location scope for mandi, district, or state selections; automatic cascading dropdowns and 7-day folder-sheet snapshots with mandi/district/state fallback.
 - Recent-data mandi rankings, crop rankings, and nearby comparisons (rupees per quintal).
 - Sync on server start when the price table is empty, then at 09:00 and 15:00 Asia/Kolkata.
 - Five-minute query cache, per-IP public API rate limits, and a secret-protected manual sync.

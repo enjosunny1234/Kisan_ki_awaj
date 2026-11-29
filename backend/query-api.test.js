@@ -55,8 +55,8 @@ test("market-only and state searches return saved prices from SQLite", async (t)
   })
   const stateResult = await stateResponse.json()
   assert.equal(stateResponse.status, 200)
-  assert.equal(stateResult.intent, "state_prices")
-  assert.equal(stateResult.prices[0].market, "Budaun")
+  assert.equal(stateResult.intent, "price_lookup")
+  assert.equal(stateResult.price.market, "Budaun")
 
   const emptyStateResponse = await fetch(`${base}/api/query`, {
     method: "POST",

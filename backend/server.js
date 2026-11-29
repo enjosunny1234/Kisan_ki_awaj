@@ -6,9 +6,17 @@ import path from "node:path"
 import { config } from "./config.js"
 import { db } from "./database.js"
 import { getSampleDataset, resolveCrop } from "./data-source.js"
-import { findMandiId, parseIntent } from "./intent-parser.js"
+import { parseIntent } from "./intent-parser.js"
 import { createLocationRouter } from "./location-api.js"
-import { listMandiDistricts, listMandiStates, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import {
+  findDirectoryDistrictMatches,
+  findDirectoryMandiMatches,
+  listMandiDistricts,
+  listMandiStates,
+  mergeSyncedMandis,
+  seedMandiDirectory,
+} from "./mandi-directory.js"
+import { listFolderPrices } from "./folder-prices.js"
 import {
   createPriceAlert,
   deletePriceAlert,
@@ -19,7 +27,7 @@ import {
   rankPrices,
   toPublicPrice,
 } from "./market-services.js"
-import { compareCropPrices, listScopedPrices, readPrice } from "./prices.js"
+import { compareCropPrices, readPrice } from "./prices.js"
 import { indiaDate, syncMandiPrices } from "./sync.js"
 
 const app = express()
@@ -132,8 +140,10 @@ function findStateInText(text) {
 }
 
 function resolveMarket(text, preferredMarket) {
-  const explicitMarketId = findMandiId(text)
-  if (explicitMarketId) return directoryMarket(explicitMarketId)
+  if (/district|jila|zilla|जिला|ज़िला|जिले|ज़िले/i.test(text)) return null
+  const matches = findDirectoryMandiMatches(text)
+  if (matches.length > 1) return { ambiguous: matches }
+  if (matches.length === 1) return directoryMarket(matches[0].marketKey)
   const rows = db.prepare(`
     SELECT market_key AS id, mandi AS name, state, district
     FROM mandi_locations ORDER BY LENGTH(mandi) DESC
@@ -234,11 +244,16 @@ app.get("/api/status", (_request, response) => {
   const samplePriceRows = db.prepare(`
     SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'
   `).get().count
+  const livePriceRows = db.prepare(`
+    SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'
+  `).get().count
   return response.json({
     mandiCount: db.prepare("SELECT COUNT(*) AS count FROM mandi_locations").get().count,
     priceRowCount: db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count,
     samplePriceRows,
     latestPriceDate: db.prepare("SELECT MAX(date) AS date FROM mandi_prices").get().date ?? null,
+    latestArrivalDate: db.prepare("SELECT MAX(arrival_date) AS date FROM mandi_prices").get().date ?? null,
+    dataSource: livePriceRows > 0 ? "live" : samplePriceRows > 0 ? "sample" : "empty",
     lastSyncTime: lastSync?.completed_at ?? null,
     lastSyncResult: lastSync ? {
       status: lastSync.status,
@@ -373,26 +388,74 @@ app.get("/api/prices", (request, response) => {
   if (state && district && !listMandiDistricts(db, state).includes(district)) {
     return response.status(400).json({ error: "Choose a district in the selected state." })
   }
-  const prices = listScopedPrices({
+  const prices = listFolderPrices(db, {
     marketKey: market?.id,
     state: market ? undefined : state,
     district: market ? undefined : district || undefined,
-    cropId: crop?.id,
+    today: indiaDate(),
   })
-  return response.json(prices)
+  return response.json(crop ? prices.filter((price) => price.cropId === crop.id) : prices)
 })
 
 app.post("/api/query", (request, response) => {
   const text = typeof request.body?.text === "string" ? request.body.text.trim().slice(0, 500) : ""
   if (!text) return response.status(400).json({ error: "Please include a question to look up." })
   const explicitState = findStateInText(text)
+  const districtMatches = /district|jila|zilla|जिला|ज़िला|जिले|ज़िले/i.test(text)
+    ? findDirectoryDistrictMatches(text)
+    : []
+  if (districtMatches.length > 1) {
+    return response.status(400).json({
+      error: "Please choose which district you mean.",
+      code: "AMBIGUOUS_PLACE",
+      choices: districtMatches.map(({ state, district }) => ({ state, district })),
+    })
+  }
+  const explicitDistrict = districtMatches[0] ?? null
   const parsed = parseIntent(text, { crop: request.body?.contextCrop, marketId: request.body?.contextMarket })
   const crop = resolveCrop(text) ?? (explicitState ? null : dataset.crops.find((entry) => entry.id === parsed.crop)) ?? null
-  const queryState = explicitState ?? (request.body?.contextState || null)
-  const market = resolveMarket(
+  const queryState = explicitState ?? explicitDistrict?.state ?? (request.body?.contextState || null)
+  const queryDistrict = explicitDistrict?.district
+    ?? (explicitState ? null : request.body?.contextDistrict || null)
+  const resolvedMarket = resolveMarket(
     text,
-    parsed.intent === "change_location" || explicitState ? null : request.body?.contextMarket,
+    parsed.intent === "change_location" || explicitState || explicitDistrict
+      ? null
+      : request.body?.contextMarket,
   )
+  if (resolvedMarket && "ambiguous" in resolvedMarket) {
+    return response.status(400).json({
+      error: "Please choose which mandi you mean.",
+      code: "AMBIGUOUS_PLACE",
+      choices: resolvedMarket.ambiguous.map(({ state, district, mandi, marketKey }) => ({
+        id: marketKey,
+        name: mandi,
+        state,
+        district,
+      })),
+    })
+  }
+  let market = resolvedMarket
+  if (explicitState && market && !explicitDistrict) {
+    const normalizedText = ` ${String(text).toLocaleLowerCase("en-IN").normalize("NFC")
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()} `
+    const namedMarket = findDirectoryMandiMatches(text).find((entry) => (
+      entry.state === explicitState
+      && [entry.mandi, entry.marketKey, entry.mandi.toLocaleLowerCase("en-IN")]
+        .some((name) => normalizedText.includes(` ${String(name).toLocaleLowerCase("en-IN")
+          .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()} `))
+    ))
+    if (!namedMarket) market = null
+  }
+  if (!market && parsed.localQuery && !queryState) {
+    const lat = finiteCoordinate(request.body?.lat)
+    const lng = finiteCoordinate(request.body?.lng)
+    if (validCoordinatePair(lat, lng)) {
+      const nearest = findNearestMandis(db, lat, lng, crop?.id, indiaDate(), null)
+      const selected = nearest.find((entry) => entry.hasRecentPrice) ?? nearest[0]
+      if (selected) market = directoryMarket(selected.marketId)
+    }
+  }
 
   if (parsed.intent === "my_location") {
     return response.json({
@@ -432,14 +495,33 @@ app.post("/api/query", (request, response) => {
     })
   }
   if (!market && queryState) {
-    const prices = listScopedPrices({
+    const prices = listFolderPrices(db, {
       state: queryState,
-      district: explicitState ? undefined : request.body?.contextDistrict || undefined,
-      cropId: crop?.id,
+      district: queryDistrict ?? undefined,
+      today: indiaDate(),
     })
+    const scopeLabel = queryDistrict ? `${queryDistrict} district` : `${queryState} (state-wide)`
+    if (crop) {
+      const price = prices.find((entry) => entry.cropId === crop.id)
+      if (!price) {
+        return response.status(404).json({
+          error: "No saved price is available for that crop in the selected area.",
+          code: "NO_PRICE",
+        })
+      }
+      return response.json({
+        intent: "price_lookup",
+        scopeLabel,
+        crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
+        market: { id: price.marketId, name: price.market, state: price.state, district: price.district },
+        price,
+      })
+    }
     return response.json({
-      intent: "state_prices",
+      intent: queryDistrict ? "district_prices" : "state_prices",
       state: queryState,
+      district: queryDistrict,
+      scopeLabel,
       crop: crop ? { id: crop.id, name: crop.name, emoji: crop.emoji } : null,
       prices,
     })
@@ -452,7 +534,12 @@ app.post("/api/query", (request, response) => {
     return response.json({
       intent: "market_prices",
       market: { id: market.id, name: market.name, state: market.state, district: market.district },
-      prices: listScopedPrices({ marketKey: market.id }),
+      prices: listFolderPrices(db, {
+        marketKey: market.id,
+        state: market.state,
+        district: market.district,
+        today: indiaDate(),
+      }),
     })
   }
 
@@ -497,12 +584,35 @@ app.post("/api/query", (request, response) => {
     })
     return response.json({ intent: parsed.intent, crop: { id: crop.id, name: crop.name, emoji: crop.emoji }, ranking: ranked })
   }
-  const price = getPrice(crop, market.id)
-  if (!price) return response.status(404).json({
-    error: `No saved ${crop.name} price is available for ${market.name} today.`,
-    code: "NO_PRICE",
-    market: { id: market.id, name: market.name },
-  })
+  const price = listFolderPrices(db, {
+    marketKey: market.id,
+    state: market.state,
+    district: market.district,
+    today: indiaDate(),
+  }).find((entry) => entry.cropId === crop.id)
+  if (!price) {
+    let alternative = null
+    const location = db.prepare(`
+      SELECT latitude, longitude FROM mandi_locations WHERE market_key = ?
+    `).get(market.id)
+    if (location && Number.isFinite(location.latitude) && Number.isFinite(location.longitude)) {
+      const nearest = findNearestMandis(db, location.latitude, location.longitude, crop.id, indiaDate(), null)
+      alternative = nearest.find((entry) => entry.hasRecentPrice) ?? null
+    }
+    return response.status(404).json({
+      error: "No saved price is available for that crop in the selected area.",
+      code: "NO_PRICE",
+      market: { id: market.id, name: market.name },
+      alternative: alternative ? {
+        id: alternative.marketId,
+        name: alternative.market,
+        price: alternative.modal_price,
+        date: alternative.arrival_date ?? alternative.date,
+        source: alternative.source,
+        distanceKm: alternative.distanceKm,
+      } : null,
+    })
+  }
   if (parsed.intent === "yesterday_price" || parsed.intent === "trend") {
     if (price.history.length < 2) {
       return response.status(404).json({ error: "Yesterday's price is not saved yet.", code: "NO_YESTERDAY" })
@@ -529,12 +639,16 @@ app.post("/api/query", (request, response) => {
   }
   const comparison = getCompare(crop)
   return response.json({
-    intent: parsed.intent,
+    intent: price.fallbackScope && price.fallbackScope !== "market" && price.fallbackScope !== "market-stale"
+      ? "price_fallback"
+      : parsed.intent,
     threshold: null,
     price,
     bestMarket: comparison.bestMarket,
     crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
-    market: { id: market.id, name: market.name },
+    market: { id: price.marketId ?? market.id, name: price.market ?? market.name, state: price.state, district: price.district },
+    requestedMarket: { id: market.id, name: market.name },
+    scopeLabel: `${market.name} mandi`,
     localQuery: parsed.localQuery,
   })
 })
@@ -589,7 +703,9 @@ if (!process.env.VERCEL) {
   const server = app.listen(config.port, "0.0.0.0", () => {
     console.log(`Kisan Awaaz API listening on ${config.port}; SQLite storage ready.`)
     const savedRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count
-    if (savedRows === 0) scheduleSync()
+    const sampleRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
+    const sampleDates = db.prepare("SELECT COUNT(DISTINCT date) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
+    if (savedRows === 0 || (sampleRows > 0 && sampleDates < 7)) scheduleSync()
   })
 
   cron.schedule("0 9,15 * * *", () => scheduleSync(), { timezone: "Asia/Kolkata" })

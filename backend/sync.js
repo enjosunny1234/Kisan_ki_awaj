@@ -53,22 +53,32 @@ export function insertSamplePrices(database = db, today = indiaDate()) {
       min_price, max_price, modal_price, arrival_date, source
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Sample data')
   `)
-  return database.transaction((rows) => rows.reduce((count, row) => {
-    const [marketKey, market, state, district, cropId, commodity, modalPrice] = row
-    return count + insert.run(
-      today,
-      state,
-      district,
-      market,
-      marketKey,
-      commodity,
-      cropId,
-      Math.max(0, modalPrice - 20),
-      modalPrice + 20,
-      modalPrice,
-      today,
-    ).changes
-  }, 0))(samplePrices)
+  return database.transaction((rows) => {
+    let rowsAdded = 0
+    for (const [marketKey, market, state, district, cropId, commodity, basePrice] of rows) {
+      for (let daysAgo = 0; daysAgo < 7; daysAgo += 1) {
+        const arrival = new Date(`${today}T00:00:00.000Z`)
+        arrival.setUTCDate(arrival.getUTCDate() - daysAgo)
+        const date = arrival.toISOString().slice(0, 10)
+        const offset = daysAgo === 0 ? 0 : daysAgo % 2 === 0 ? -10 : 10
+        const modalPrice = basePrice + offset
+        rowsAdded += insert.run(
+          date,
+          state,
+          district,
+          market,
+          marketKey,
+          commodity,
+          cropId,
+          Math.max(0, modalPrice - 20),
+          modalPrice + 20,
+          modalPrice,
+          date,
+        ).changes
+      }
+    }
+    return rowsAdded
+  })(samplePrices)
 }
 
 export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiPrices } = {}) {
@@ -97,7 +107,9 @@ export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiP
   } catch (error) {
     errors.push(redactedError(error))
   }
-  if (database.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count === 0) {
+  const liveRows = database.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'").get().count
+  if (liveRows === 0) {
+    database.prepare("DELETE FROM mandi_prices WHERE source = 'Sample data'").run()
     sampleRowsAdded = insertSamplePrices(database)
     sampleFallbackUsed = sampleRowsAdded > 0
   }

@@ -32,23 +32,42 @@ type Price = {
   arrival_date: string | null
   unit?: string
   distanceKm?: number | null
+  bestMarket?: string
+  bestModalPrice?: number
+  marketCount?: number
+  fallbackScope?: "market" | "market-stale" | "district" | "state" | "aggregate"
 }
 
 type QueryReply = {
   intent: string
   threshold: number | null
+  scopeLabel?: string
   localQuery?: boolean
   price?: Price
   prices?: Price[]
   bestMarket?: Price | null
   crop?: { id: string; name: string; emoji: string }
-  market?: { id: string; name: string }
+  market?: { id: string; name: string; state?: string; district?: string }
+  requestedMarket?: { id: string; name: string }
   state?: string
   direction?: "above" | "below"
   alerts?: PriceAlert[]
   ranking?: { rows: Price[]; top: Price[]; bottom: Price[] }
 }
-type ApiError = { error: string; code?: string; market?: { id: string; name: string } }
+type ApiError = {
+  error: string
+  code?: string
+  market?: { id: string; name: string }
+  alternative?: {
+    id: string
+    name: string
+    price: number
+    date: string
+    source: string
+    distanceKm: number
+  } | null
+  choices?: Array<{ id?: string; name?: string; district?: string; state?: string }>
+}
 
 type PriceAlert = {
   id: number
@@ -103,6 +122,11 @@ type NearbyMandi = MandiLocation & {
   distanceKm: number
   modal_price: number | null
 }
+type SelectedLocation = {
+  state: string
+  district: string
+  mandi: string
+}
 
 declare global {
   interface Window {
@@ -152,7 +176,7 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     locationUnavailable: "आज का सहेजा हुआ भाव उपलब्ध नहीं है।",
     locationPrompt: "राज्य, ज़िला और मंडी चुनें या अपनी लोकेशन इस्तेमाल करें।",
     locationPrivacy: "लोकेशन केवल इस डिवाइस पर रहती है और पास के सहेजे भाव खोजने में काम आती है।",
-    retry: "फिर प्रयास करें", directoryLoadError: "मंडी सूची लोड नहीं हुई। API के लिए npm run dev चलाकर फिर प्रयास करें।",
+    retry: "फिर प्रयास करें", directoryLoadError: "मंडी की सूची अभी लोड नहीं हुई। फिर कोशिश करें।",
     noPriceToday: "आज का भाव उपलब्ध नहीं",
     showNearbyPrice: "पास की मंडी का भाव दिखाएँ",
     locationAnswer: (market) => `आपकी नज़दीकी मंडी ${market} है। वहाँ`,
@@ -173,7 +197,7 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     locationUnavailable: "No saved price is available today.",
     locationPrompt: "Choose a state, district and mandi, or use your location.",
     locationPrivacy: "Your location stays on this device and is used to find nearby saved prices.",
-    retry: "Try again", directoryLoadError: "The mandi list could not be loaded. Start the API with npm run dev, then retry.",
+    retry: "Try again", directoryLoadError: "The mandi list could not be loaded. Please retry.",
     noPriceToday: "No price today",
     showNearbyPrice: "Show nearby mandi price",
     locationAnswer: (market) => `Your nearby mandi is ${market}. There,`,
@@ -306,6 +330,23 @@ function formatPrice(value: number) {
   return new Intl.NumberFormat("en-IN").format(value)
 }
 
+function readSavedLocation(): SelectedLocation {
+  try {
+    const saved = localStorage.getItem("kisan-selected-location")
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<SelectedLocation>
+      return {
+        state: typeof parsed.state === "string" ? parsed.state : "",
+        district: typeof parsed.district === "string" ? parsed.district : "",
+        mandi: typeof parsed.mandi === "string" ? parsed.mandi : "",
+      }
+    }
+  } catch {
+    localStorage.removeItem("kisan-selected-location")
+  }
+  return { state: "", district: "", mandi: localStorage.getItem("kisan-mandi") ?? "" }
+}
+
 function cropPromptFor(language: LanguageKey, market: string) {
   return language === "hi"
     ? `${market} मंडी में किस फसल का भाव चाहिए? फसल का नाम बोलें।`
@@ -359,12 +400,11 @@ function PriceCounter({ value }: { value: number }) {
 
 function App() {
   const [language, setLanguage] = useState<LanguageKey>("hi")
-  const [marketId, setMarketId] = useState(() => localStorage.getItem("kisan-mandi") ?? "")
+  const [selectedLocation, setSelectedLocation] = useState<SelectedLocation>(readSavedLocation)
+  const [autoSpeech, setAutoSpeech] = useState(false)
   const [locations, setLocations] = useState<MandiLocation[]>([])
   const [locationListLoading, setLocationListLoading] = useState(true)
   const [locationListError, setLocationListError] = useState("")
-  const [stateFilter, setStateFilter] = useState("")
-  const [districtFilter, setDistrictFilter] = useState("")
   const [coordinates, setCoordinates] = useState<{ lat: number; lng: number } | null>(() => {
     try {
       const saved = localStorage.getItem("kisan-location")
@@ -385,6 +425,7 @@ function App() {
   const [dailyPrices, setDailyPrices] = useState<Price[]>([])
   const [dailyPricesLoading, setDailyPricesLoading] = useState(false)
   const [dailyPricesError, setDailyPricesError] = useState("")
+  const [alternativeMarketId, setAlternativeMarketId] = useState("")
   const [folderOpen, setFolderOpen] = useState(false)
   const [alerts, setAlerts] = useState<PriceAlert[]>([])
   const [error, setError] = useState("")
@@ -399,10 +440,22 @@ function App() {
   const recognitionErrorRef = useRef<string | null>(null)
   const lastAnswerRef = useRef("")
   const priceRequestRef = useRef(0)
+  const manualLocationRef = useRef(Boolean(selectedLocation.state || selectedLocation.district || selectedLocation.mandi))
   const prefersReducedMotion = useReducedMotion()
   const t = languages[language]
   const featureText = feature(language)
+  const marketId = selectedLocation.mandi
+  const stateFilter = selectedLocation.state
+  const districtFilter = selectedLocation.district
   const selectedMarket = locations.find((market) => market.marketId === marketId) ?? null
+  const scopeLabel = selectedMarket
+    ? `${selectedMarket.mandi} mandi`
+    : districtFilter
+      ? `${districtFilter} district`
+      : stateFilter
+        ? `${stateFilter} (state-wide)`
+        : featureText.locationPrompt
+  const showingLabel = language === "hi" ? `दिखाया जा रहा है: ${scopeLabel}` : `Showing: ${scopeLabel}`
   const availableStates = [...new Set(locations.map((location) => location.state))]
   const districts = stateFilter
     ? [...new Set(locations.filter((location) => location.state === stateFilter).map((location) => location.district))]
@@ -424,9 +477,12 @@ function App() {
   }, [language])
 
   const speakWithMetadata = useCallback((text: string, metadata: Pick<Price, "source" | "date" | "isStale">) => {
-    const notice = metadata.isStale && metadata.date
-      ? t.stale(formatSourceDate(metadata.date, language))
-      : ""
+    const date = metadata.date ? formatSourceDate(metadata.date, language) : ""
+    const notice = [
+      metadata.source,
+      date,
+      metadata.isStale && date ? t.stale(date) : "",
+    ].filter(Boolean).join(" · ")
     speak([text, notice].filter(Boolean).join(" "))
   }, [language, speak, t])
 
@@ -458,8 +514,9 @@ function App() {
     localStorage.setItem("kisan-seen-alerts", JSON.stringify([...seen, ...unseen.map((entry) => entry.id)]))
   }, [language, speak, t])
   const reportLoadError = useCallback((reason: unknown) => {
-    setError(reason instanceof Error ? reason.message : "Could not load saved alerts.")
-  }, [])
+    void reason
+    setError(language === "hi" ? "सहेजी जानकारी अभी लोड नहीं हुई। फिर कोशिश करें।" : "Saved information could not be loaded. Please retry.")
+  }, [language])
   const loadLocations = useCallback(async () => {
     setLocationListLoading(true)
     setLocationListError("")
@@ -469,17 +526,22 @@ function App() {
       const directory = await response.json() as MandiLocation[]
       if (!directory.length) throw new Error(feature(language).directoryLoadError)
       setLocations(directory)
-      const preferred = localStorage.getItem("kisan-mandi")
-      const savedMandi = directory.find((location) => location.marketId === preferred)
+      const savedLocation = readSavedLocation()
+      const savedMandi = directory.find((location) => location.marketId === savedLocation.mandi)
       if (savedMandi) {
-        setMarketId(savedMandi.marketId)
-        setStateFilter(savedMandi.state)
-        setDistrictFilter(savedMandi.district)
-        localStorage.setItem("kisan-mandi", savedMandi.marketId)
+        setSelectedLocation({
+          state: savedMandi.state,
+          district: savedMandi.district,
+          mandi: savedMandi.marketId,
+        })
       } else {
-        setMarketId("")
-        setStateFilter("")
-        setDistrictFilter("")
+        const validState = directory.some((location) => location.state === savedLocation.state)
+          ? savedLocation.state
+          : ""
+        const validDistrict = directory.some((location) => (
+          location.state === validState && location.district === savedLocation.district
+        )) ? savedLocation.district : ""
+        setSelectedLocation({ state: validState, district: validDistrict, mandi: "" })
       }
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : feature(language).directoryLoadError
@@ -491,28 +553,39 @@ function App() {
   }, [language])
   const loadDailyPrices = useCallback(async () => {
     const requestId = ++priceRequestRef.current
-    if (!marketId) {
+    if (!marketId && !stateFilter) {
       setDailyPrices([])
       setDailyPricesError("")
       setDailyPricesLoading(false)
       return
     }
-    setDailyPrices([])
     setDailyPricesLoading(true)
     setDailyPricesError("")
     try {
-      const response = await fetch(`/api/prices?market=${encodeURIComponent(marketId)}`)
-      if (!response.ok) throw new Error("Could not load mandi prices. Check the API connection and retry.")
+      const params = new URLSearchParams()
+      if (marketId) params.set("market", marketId)
+      if (stateFilter) params.set("state", stateFilter)
+      if (districtFilter) params.set("district", districtFilter)
+      const response = await fetch(`/api/prices?${params}`)
+      if (!response.ok) throw new Error("price-load")
       const prices = await response.json() as Price[]
       if (requestId === priceRequestRef.current) setDailyPrices(prices)
-    } catch (reason) {
+    } catch {
       if (requestId === priceRequestRef.current) {
-        setDailyPricesError(reason instanceof Error ? reason.message : "Could not load mandi prices.")
+        setDailyPricesError(language === "hi"
+          ? "मंडी के भाव अभी लोड नहीं हुए। फिर कोशिश करें।"
+          : "Mandi prices could not be loaded. Please try again.")
       }
     } finally {
       if (requestId === priceRequestRef.current) setDailyPricesLoading(false)
     }
-  }, [marketId])
+  }, [districtFilter, language, marketId, stateFilter])
+
+  useEffect(() => {
+    if (locationListLoading) return
+    localStorage.setItem("kisan-selected-location", JSON.stringify(selectedLocation))
+    localStorage.removeItem("kisan-mandi")
+  }, [locationListLoading, selectedLocation])
 
   useEffect(() => {
     const timeout = window.setTimeout(() => speak(greeting), 850)
@@ -611,26 +684,27 @@ function App() {
         }[kind]
         setLocationMessage(message)
       } else {
-        setLocationMessage(reason instanceof Error ? reason.message : featureText.noNearby)
+        setLocationMessage(featureText.noNearby)
       }
       focusLocationSelectors()
     }
   }
 
   const chooseMarket = useCallback((nextMarketId: string) => {
-    setMarketId(nextMarketId)
-    localStorage.setItem("kisan-mandi", nextMarketId)
     const location = locations.find((entry) => entry.marketId === nextMarketId)
-    if (location) {
-      setStateFilter(location.state)
-      setDistrictFilter(location.district)
-    }
+    if (!location) return
+    manualLocationRef.current = true
+    setSelectedLocation({
+      state: location.state,
+      district: location.district,
+      mandi: location.marketId,
+    })
     setShowNearbyHint(false)
     setResult(null)
   }, [locations])
 
   useEffect(() => {
-    if (!locations.length || !coordinates || marketId) return
+    if (!locations.length || !coordinates || marketId || manualLocationRef.current) return
     let active = true
     void getNearbyMandis(coordinates).then((nearby) => {
       if (!active) return
@@ -638,8 +712,8 @@ function App() {
       setNearestPricedMandi(nearby.nearestWithPrice)
       const selected = nearby.nearestWithPrice ?? nearby.rows[0]
       if (selected) chooseMarket(selected.marketId)
-    }).catch((reason: unknown) => {
-      if (active) setLocationMessage(reason instanceof Error ? reason.message : featureText.noNearby)
+    }).catch((_reason: unknown) => {
+      if (active) setLocationMessage(featureText.noNearby)
     })
     return () => {
       active = false
@@ -762,7 +836,7 @@ function App() {
         body: JSON.stringify({
           text: cleaned,
           contextCrop: result?.crop?.id,
-          contextMarket: result?.market?.id ?? marketId,
+          contextMarket: marketId || undefined,
           contextState: stateFilter || undefined,
           contextDistrict: districtFilter || undefined,
           lat: coordinates?.lat,
@@ -771,6 +845,7 @@ function App() {
       })
       const payload = await response.json() as QueryReply | ApiError
       if (!response.ok || "error" in payload) {
+        const code = "code" in payload ? payload.code : undefined
         if ("code" in payload && payload.code === "NO_YESTERDAY") {
           setError(t.noYesterday)
           speak(t.noYesterday)
@@ -797,19 +872,42 @@ function App() {
           return
         }
         if ("code" in payload && payload.code === "NO_PRICE") {
-          const marketName = payload.market?.name ?? selectedMarket?.mandi
-          const message = marketName
+          const alternative = payload.alternative
+          setAlternativeMarketId(alternative?.id ?? "")
+          const message = alternative
             ? language === "hi"
-              ? `${marketName} मंडी में आज इस फसल का सहेजा भाव नहीं है। पास की मंडी देखने के लिए नीचे का बटन दबाएँ; लाइव भाव के लिए .env में API_KEY और RESOURCE_ID भरकर डेटा sync करें।`
-              : `No saved price is available for this crop in ${marketName} today. Use the nearby-price button, or set API_KEY and RESOURCE_ID in .env and sync for live prices.`
-            : featureText.noPriceToday
+              ? `${payload.market?.name ?? selectedMarket?.mandi ?? "यहां"} में इस फसल का भाव नहीं मिला। सबसे नज़दीकी उपलब्ध मंडी ${alternative.name} में ${formatPrice(alternative.price)} रुपये प्रति क्विंटल है।`
+              : `No saved price was found here. The nearest available mandi is ${alternative.name} at ${formatPrice(alternative.price)} rupees per quintal.`
+            : language === "hi"
+              ? "इस फसल का सहेजा भाव इस इलाके में नहीं मिला। दूसरी फसल या नज़दीकी मंडी चुनकर देखें।"
+              : "No saved price was found for this crop in the selected area. Try another crop or nearby mandi."
           setError(message)
           setLocationMessage(message)
           setShowNearbyHint(true)
           speak(message)
           return
         }
-        throw new Error("error" in payload ? payload.error : "Could not find that price.")
+        if (code === "AMBIGUOUS_PLACE") {
+          const choices = "choices" in payload ? payload.choices ?? [] : []
+          const names = choices.map((choice) => "name" in choice ? choice.name : choice.district).filter(Boolean)
+          const message = language === "hi"
+            ? `कौन सी जगह? ${names.join(" या ") || "कृपया मंडी या ज़िले का नाम साफ़ बोलें।"}`
+            : `Which place do you mean? ${names.join(" or ") || "Please say the mandi or district name."}`
+          setError(message)
+          speak(message)
+          return
+        }
+        const message = code === "LOCATION_REQUIRED"
+          ? featureText.locationPrompt
+          : code === "UNKNOWN_CROP"
+            ? language === "hi" ? "कौन सी फसल? कृपया उसका नाम बताएं।" : "Which crop do you mean? Please say its name."
+            : code === "UNKNOWN_MANDI"
+              ? language === "hi" ? "कृपया मंडी या ज़िले का नाम बताएं।" : "Please name a mandi or district."
+              : language === "hi" ? "भाव नहीं मिल पाया। कृपया फिर कोशिश करें।" : "I couldn't retrieve that price. Please try again."
+        setError(message)
+        speak(message)
+        if (code === "LOCATION_REQUIRED") focusLocationSelectors()
+        return
       }
       if (payload.intent === "my_location") {
         if (payload.market) {
@@ -870,8 +968,8 @@ function App() {
         const scopeName = payload.market?.name ?? payload.state ?? ""
         if (!prices.length) {
           const message = language === "hi"
-            ? `${scopeName} के लिए कोई सहेजा हुआ मंडी भाव नहीं है। असली भाव के लिए .env में API_KEY और RESOURCE_ID भरकर डेटा sync करें।`
-            : `No saved mandi prices are available for ${scopeName}. Set API_KEY and RESOURCE_ID in .env, then sync market data for live prices.`
+            ? `${scopeName} में अभी कोई सहेजा हुआ भाव नहीं है।`
+            : `No saved mandi prices are available for ${scopeName} yet.`
           setError(message)
           speak(message)
           return
@@ -927,6 +1025,15 @@ function App() {
         let reply = payload.intent === "yesterday_price"
           ? t.yesterdayReply(cropName, payload.price.market, formatPrice(amount ?? 0))
           : t.todayReply(cropName, payload.price.market, formatPrice(amount ?? 0))
+        if (payload.intent === "price_fallback" && payload.requestedMarket) {
+          reply = language === "hi"
+            ? `${payload.requestedMarket.name} में ${cropName} का भाव नहीं मिला। नज़दीकी उपलब्ध मंडी ${payload.price.market} में ${formatPrice(amount ?? 0)} रुपये प्रति क्विंटल है।`
+            : `No saved ${cropName} price was found in ${payload.requestedMarket.name}. The nearby available mandi is ${payload.price.market} at ${formatPrice(amount ?? 0)} rupees per quintal.`
+        } else if (payload.scopeLabel && payload.price.fallbackScope === "aggregate") {
+          reply = language === "hi"
+            ? `${payload.scopeLabel} में ${cropName} की माध्यिका कीमत ${formatPrice(amount ?? 0)} रुपये प्रति क्विंटल है। सबसे अच्छा भाव ${payload.price.bestMarket} में है।`
+            : `The median ${cropName} price in ${payload.scopeLabel} is ${formatPrice(amount ?? 0)} rupees per quintal. The best price is in ${payload.price.bestMarket}.`
+        }
         if (payload.localQuery) reply = `${featureText.locationAnswer(payload.price.market)} ${reply}`
         if ((payload.intent === "yesterday_price" || payload.intent === "trend") && payload.price.change !== null) {
           const movement = `${payload.price.change >= 0 ? "+" : "−"}${formatPrice(Math.abs(payload.price.change))} (${payload.price.changePercent?.toFixed(1) ?? "0"}%)`
@@ -942,10 +1049,18 @@ function App() {
         const metadata = payload.intent === "yesterday_price" && payload.price.history?.at(-2)
           ? { source: payload.price.history.at(-2)!.source, date: payload.price.history.at(-2)!.date, isStale: false }
           : payload.price
-        speakWithMetadata(reply, metadata)
+        speakWithMetadata(reply, {
+          ...metadata,
+          date: payload.intent === "yesterday_price"
+            ? payload.price.history?.at(-2)?.arrival_date ?? metadata.date
+            : payload.price.arrival_date ?? metadata.date,
+        })
       }
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "Something went wrong while finding prices."
+      void reason
+      const message = language === "hi"
+        ? "भाव अभी नहीं मिल पाया। इंटरनेट जाँचकर फिर कोशिश करें।"
+        : "I couldn't retrieve the price. Check your connection and try again."
       setError(message)
       speak(t.priceUnavailable)
     } finally {
@@ -969,7 +1084,7 @@ function App() {
     setError("")
     window.speechSynthesis?.cancel()
     const recognition = new RecognitionConstructor()
-    recognition.lang = t.speech
+    recognition.lang = autoSpeech ? "hi-IN" : t.speech
     recognition.continuous = false
     recognition.interimResults = true
     recognition.onresult = (event) => {
@@ -1067,30 +1182,40 @@ function App() {
     }
   }
 
-  const folderSheets: FolderSheet[] = ["wheat", "mustard", "potato", "onion"].map((id) => {
+  const folderCropOrder = ["wheat", "mustard", "potato", "onion", "rice", "maize", "gram", "tomato", "bajra", "sugarcane"]
+  const folderCropIds = [...folderCropOrder.filter((id) => dailyPrices.some((price) => price.cropId === id)), ...folderCropOrder]
+    .filter((id, index, all) => all.indexOf(id) === index)
+    .slice(0, 4)
+  const folderSheets: FolderSheet[] = folderCropIds.map((id) => {
+    const price = dailyPrices.find((entry) => entry.cropId === id)
     const name = t.crops[id as keyof typeof t.crops]
-    const pricesForCrop = id === result?.crop?.id
-      ? result?.price
-      : dailyPrices.find((entry) => entry.cropId === id)
-    const change = pricesForCrop?.change
-    const marketName = pricesForCrop?.market ?? selectedMarket?.mandi ?? featureText.selectMarket
-    const detailParts: string[] = []
-    if (pricesForCrop?.date) {
-      detailParts.push(pricesForCrop.isStale
-        ? t.stale(formatSourceDate(pricesForCrop.date, language))
-        : `${pricesForCrop.source} · ${formatSourceDate(pricesForCrop.date, language)}`)
+    const details: string[] = []
+    if (price?.arrival_date || price?.date) {
+      details.push(formatSourceDate(price.arrival_date ?? price.date!, language))
     }
-    if (change !== null && change !== undefined) {
-      detailParts.push(`${change >= 0 ? "▲" : "▼"} ₹${formatPrice(Math.abs(change))} ${language === "hi" ? "कल से" : "since yesterday"}`)
+    if (price?.market) {
+      details.push(`${price.market}${price.distanceKm != null ? ` · ${price.distanceKm.toFixed(0)} km` : ""}`)
     }
-    const detail = detailParts.join(" · ")
+    if (price?.source) details.push(price.source)
+    if (price?.change !== null && price?.change !== undefined) {
+      details.push(`${price.change >= 0 ? "▲" : "▼"} ₹${formatPrice(Math.abs(price.change))} ${language === "hi" ? "पिछले उपलब्ध भाव से" : "since previous available day"}`)
+    }
+    if (price?.fallbackScope === "aggregate" && price.bestMarket && price.bestModalPrice !== undefined) {
+      details.push(`${language === "hi" ? "सबसे अच्छा" : "Best"}: ${price.bestMarket} ₹${formatPrice(price.bestModalPrice)}`)
+    }
+    const medianPrefix = price?.fallbackScope === "aggregate" ? `${language === "hi" ? "माध्यिका" : "Median"} ` : ""
+    const range = price?.min_price != null && price.max_price != null
+      ? ` · ₹${formatPrice(price.min_price)}–${formatPrice(price.max_price)}`
+      : ""
     return {
       title: name,
-      code: pricesForCrop
-        ? `${language === "hi" ? "आज" : "Today"} ₹${formatPrice(pricesForCrop.today)}`
-        : language === "hi" ? "सहेजा भाव उपलब्ध नहीं" : "No saved price",
-      detail: `${marketName} mandi${detail ? ` · ${detail}` : ""}`,
-      emoji: ({ wheat: "🌾", mustard: "🌼", potato: "🥔", onion: "🧅" }[id] ?? "🌱"),
+      code: price
+        ? `${medianPrefix}₹${formatPrice(price.modal_price)}${range} / qtl`
+        : !stateFilter
+          ? language === "hi" ? "पहले राज्य या मंडी चुनें" : "Choose a state or mandi first"
+          : language === "hi" ? "सहेजा भाव उपलब्ध नहीं" : "No saved price",
+      detail: details.join(" · ") || (price ? scopeLabel : ""),
+      emoji: ({ wheat: "🌾", mustard: "🌼", potato: "🥔", onion: "🧅", rice: "🍚", maize: "🌽", gram: "🫘", tomato: "🍅", bajra: "🌾", sugarcane: "🎋" }[id] ?? "🌱"),
       image: cropImages[id],
     }
   })
@@ -1105,11 +1230,15 @@ function App() {
     ? { source: yesterdaySnapshot.source, date: yesterdaySnapshot.date, isStale: false }
     : visiblePrice
   const sourceNotice = spokenMetadata
-    ? spokenMetadata.isStale && spokenMetadata.date
-      ? t.stale(formatSourceDate(spokenMetadata.date, language))
-      : spokenMetadata.date
-        ? `${spokenMetadata.source} · ${formatSourceDate(spokenMetadata.date, language)}`
-        : spokenMetadata.source
+    ? [
+      spokenMetadata.source,
+      (visiblePrice?.arrival_date ?? spokenMetadata.date)
+        ? formatSourceDate(visiblePrice?.arrival_date ?? spokenMetadata.date!, language)
+        : "",
+      spokenMetadata.isStale && spokenMetadata.date
+        ? t.stale(formatSourceDate(spokenMetadata.date, language))
+        : "",
+    ].filter(Boolean).join(" · ")
     : ""
 
   return (
@@ -1141,18 +1270,38 @@ function App() {
                 type="button"
                 key={key}
                 className={`language-chip${language === key ? " selected" : ""}`}
-                onClick={() => setLanguage(key)}
-                aria-pressed={language === key}
+                onClick={() => {
+                  setLanguage(key)
+                  setAutoSpeech(false)
+                }}
+                aria-pressed={language === key && !autoSpeech}
               >
                 {languages[key].native}
               </button>
             ))}
+            <button
+              type="button"
+              className={`language-chip${autoSpeech ? " selected" : ""}`}
+              onClick={() => {
+                setLanguage("hi")
+                setAutoSpeech(true)
+              }}
+              aria-pressed={autoSpeech}
+            >
+              Auto Hindi + English
+            </button>
           </div>
         </section>
 
         <section className="location-section" aria-label={t.locationLabel}>
           <div className="current-mandi">
-            <strong>{featureText.currentMarket}:</strong> {selectedMarket ? `${selectedMarket.mandi}, ${selectedMarket.district}, ${selectedMarket.state}` : featureText.locationPrompt}
+            <strong>{featureText.currentMarket}:</strong> {selectedMarket
+              ? `${selectedMarket.mandi} mandi, ${selectedMarket.state}`
+              : districtFilter
+                ? `${districtFilter}, ${stateFilter}`
+                : stateFilter
+                  ? `${stateFilter} (state-wide)`
+                  : featureText.locationPrompt}
             <button type="button" className="change-mandi-button" onClick={() => focusLocationSelectors()}>
               {featureText.changeMarket}
             </button>
@@ -1188,10 +1337,8 @@ function App() {
               value={stateFilter}
               disabled={locationListLoading || Boolean(locationListError)}
               onChange={(event) => {
-                setStateFilter(event.target.value)
-                setDistrictFilter("")
-                setMarketId("")
-                localStorage.removeItem("kisan-mandi")
+                manualLocationRef.current = true
+                setSelectedLocation({ state: event.target.value, district: "", mandi: "" })
               }}
             >
               <option value="">{featureText.selectState}</option>
@@ -1202,9 +1349,8 @@ function App() {
               value={districtFilter}
               disabled={locationListLoading || Boolean(locationListError) || !stateFilter}
               onChange={(event) => {
-                setDistrictFilter(event.target.value)
-                setMarketId("")
-                localStorage.removeItem("kisan-mandi")
+                manualLocationRef.current = true
+                setSelectedLocation({ state: stateFilter, district: event.target.value, mandi: "" })
               }}
             >
               <option value="">{featureText.selectDistrict}</option>
@@ -1225,6 +1371,7 @@ function App() {
               ))}
             </select>
           </div>
+          <p className="location-scope" aria-live="polite">{showingLabel}</p>
           {selectedMarket && (
             <section className="selected-mandi-prices" aria-label={`${selectedMarket.mandi} prices`} aria-live="polite">
               <div className="selected-mandi-prices-heading">
@@ -1243,8 +1390,8 @@ function App() {
               {!dailyPricesLoading && !dailyPricesError && dailyPrices.length === 0 && (
                 <p className="selected-mandi-prices-message">
                   {language === "hi"
-                    ? `${selectedMarket.mandi} के लिए कोई सहेजा भाव नहीं है। लाइव भाव के लिए .env में API_KEY और RESOURCE_ID भरकर sync करें।`
-                    : `No saved prices for ${selectedMarket.mandi}. Set API_KEY and RESOURCE_ID in .env, then sync for live prices.`}
+                    ? `${selectedMarket.mandi} में अभी कोई सहेजा भाव नहीं है।`
+                    : `No saved prices are available for ${selectedMarket.mandi} yet.`}
                 </p>
               )}
               {dailyPrices.length > 0 && (
@@ -1253,11 +1400,11 @@ function App() {
                     <article className="market-price-row" key={`${price.marketId}-${price.cropId}`}>
                       <div>
                         <strong>{t.crops[price.cropId as keyof typeof t.crops] ?? price.crop}</strong>
-                        <small>{price.arrival_date ?? price.date}{price.isStale ? ` · ${language === "hi" ? "पुराना भाव" : "stale"}` : ""}</small>
+                        <small>{price.market}{price.distanceKm != null ? ` · ${price.distanceKm.toFixed(0)} km` : ""} · {price.arrival_date ?? price.date}{price.isStale ? ` · ${language === "hi" ? "पुराना भाव" : "stale"}` : ""}</small>
                       </div>
                       <div>
                         <strong>₹{formatPrice(price.modal_price)}</strong>
-                        <small>{price.source} · {language === "hi" ? "प्रति क्विंटल" : "per quintal"}</small>
+                        <small>₹{formatPrice(price.min_price ?? price.modal_price)}–₹{formatPrice(price.max_price ?? price.modal_price)} · {price.source} · {language === "hi" ? "प्रति क्विंटल" : "per quintal"}</small>
                       </div>
                     </article>
                   ))}
@@ -1311,7 +1458,7 @@ function App() {
           <FrostedFolderLookbook
             title="Kisan Awaaz"
             subtitle="Voice mandi assistant"
-            line={selectedMarket ? `${selectedMarket.mandi} · ${selectedMarket.state}` : featureText.locationUnavailable}
+            line={showingLabel}
             footer={language === "hi" ? "आज का भाव" : "Today's prices"}
             wordmark="Awaaz"
             tint="#9ccc65"
@@ -1321,6 +1468,7 @@ function App() {
             openLabel={t.open}
             closeLabel={t.close}
             sheets={folderSheets}
+            sheetKey={`${stateFilter}-${districtFilter}-${marketId}`}
             open={folderOpen}
             onOpenChange={setFolderOpen}
           />
@@ -1348,6 +1496,18 @@ function App() {
             <button type="submit" disabled={!question.trim() || status === "processing"} aria-label={t.ask}><Send size={17} /></button>
           </form>
           {error && <p className="error-message" role="alert">{error}</p>}
+          {alternativeMarketId && (
+            <button
+              type="button"
+              className="location-retry"
+              onClick={() => {
+                handleMandiSelection(alternativeMarketId)
+                setAlternativeMarketId("")
+              }}
+            >
+              {language === "hi" ? "यह मंडी खोलें" : "Open this mandi"}
+            </button>
+          )}
         </section>
 
         <AnimatePresence>
@@ -1364,7 +1524,10 @@ function App() {
                   <motion.span className="crop-emoji" initial={{ scale: 0.6, rotate: -10 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: "spring", stiffness: 240, damping: 10 }}>
                     {displayCrop.emoji}
                   </motion.span>
-                  <span><small>{visiblePrice.market} · {t.market}</small><strong>{t.crops[displayCrop.id as keyof typeof t.crops]}</strong></span>
+                  <span>
+                    <small>{result.scopeLabel ?? `${visiblePrice.market} · ${t.market}`}</small>
+                    <strong>{t.crops[displayCrop.id as keyof typeof t.crops]}</strong>
+                  </span>
                 </div>
                 <span className="today-tag">{result.intent === "yesterday_price" ? t.yesterday : t.today}</span>
               </div>
@@ -1386,6 +1549,18 @@ function App() {
                   ₹{formatPrice(Math.abs(priceChange))} ({visiblePrice.changePercent?.toFixed(1) ?? "0"}%) {t.change}
                 </div>
               )}
+              {visiblePrice.min_price != null && visiblePrice.max_price != null && (
+                <p className="source-notice">
+                  {language === "hi" ? "न्यूनतम–अधिकतम" : "Min–max"}: ₹{formatPrice(visiblePrice.min_price)}–₹{formatPrice(visiblePrice.max_price)} / qtl
+                </p>
+              )}
+              {result.requestedMarket && visiblePrice.market !== result.requestedMarket.name && (
+                <p className="source-notice">
+                  {language === "hi"
+                    ? `${result.requestedMarket.name} में भाव नहीं मिला; ${visiblePrice.market} मंडी का सहेजा भाव दिखाया है${visiblePrice.distanceKm != null ? `, ${visiblePrice.distanceKm.toFixed(0)} km` : ""}।`
+                    : `No price was saved for ${result.requestedMarket.name}; showing ${visiblePrice.market}${visiblePrice.distanceKm != null ? `, ${visiblePrice.distanceKm.toFixed(0)} km` : ""}.`}
+                </p>
+              )}
               <div className="trend-row">
                 <div><small>{t.trend}</small><strong>{t.crops[displayCrop.id as keyof typeof t.crops]} · ₹{formatPrice(visiblePrice.today)}</strong></div>
                 <MiniTrend values={visiblePrice.trend ?? []} />
@@ -1401,6 +1576,11 @@ function App() {
               </div>
               )}
               <div className="card-actions">
+                {result.market.id !== selectedLocation.mandi && (
+                  <button type="button" className="refresh-button" onClick={() => chooseMarket(result.market!.id)}>
+                    {language === "hi" ? "इसे मेरी मंडी बनाएं" : "Make this my mandi?"}
+                  </button>
+                )}
                 <button type="button" className="alert-toggle" onClick={() => { setAlertOpen((value) => !value); setAlertMessage("") }}>
                   <Bell size={15} /> {t.alert}
                 </button>

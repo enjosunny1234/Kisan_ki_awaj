@@ -23,6 +23,7 @@ type FrostedFolderLookbookProps = {
   openLabel?: string
   closeLabel?: string
   sheets?: FolderSheet[]
+  sheetKey?: string
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }
@@ -47,6 +48,7 @@ export function FrostedFolderLookbook({
   openLabel = "Open file",
   closeLabel = "Close file",
   sheets = defaultSheets,
+  sheetKey = "",
   open: controlledOpen,
   onOpenChange,
 }: FrostedFolderLookbookProps) {
@@ -89,7 +91,7 @@ export function FrostedFolderLookbook({
                 return (
                   <motion.article
                     className="folder-sheet"
-                    key={`${sheet.title}-${index}`}
+                    key={`${sheetKey}-${sheet.title}-${sheet.code}-${index}`}
                     initial={{ opacity: 0, y: prefersReducedMotion ? 0 : 14 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ ...transition, delay: prefersReducedMotion ? 0 : index * 0.05 }}
@@ -109,7 +111,10 @@ export function FrostedFolderLookbook({
                     <div className="sheet-copy">
                       <strong>{sheet.title}</strong>
                       <span className="sheet-price">{sheet.code}</span>
-                      <span className="sheet-detail">{sheet.detail.includes("▼") ? <ArrowDown size={12} /> : <ArrowUp size={12} />}{sheet.detail.replace(/[▲▼]/g, "")}</span>
+                      <span className="sheet-detail">
+                        {sheet.detail.includes("▼") ? <ArrowDown size={12} /> : sheet.detail.includes("▲") ? <ArrowUp size={12} /> : null}
+                        {sheet.detail.replace(/[▲▼]/g, "")}
+                      </span>
                     </div>
                   </motion.article>
                 )
