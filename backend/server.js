@@ -51,7 +51,7 @@ const genericMarketWords = new Set([
   "a", "an", "the", "my", "nearby", "local", "nearest", "mandi", "market", "price", "rate", "rates",
   "bhav", "bhaav", "mein", "में", "मंडी", "बाजार", "पास", "की", "ka", "ki",
   "up", "uttar", "pradesh", "उत्तर", "प्रदेश", "यूपी", "पूरे", "district", "state",
-  "here", "there", "yahan", "yaha", "mere", "paas", "pass", "aas", "कहाँ", "कहां",
+  "here", "there", "yahan", "yaha", "mere", "me", "paas", "pass", "aas", "कहाँ", "कहां",
 ])
 
 app.use(express.json({ limit: "16kb" }))
@@ -141,7 +141,7 @@ function findStateInText(text) {
 
 function resolveMarket(text, preferredMarket) {
   if (/district|jila|zilla|जिला|ज़िला|जिले|ज़िले/i.test(text)) return null
-  const matches = findDirectoryMandiMatches(text)
+  const matches = findDirectoryMandiMatches(text, { allowFuzzy: false })
   if (matches.length > 1) return { ambiguous: matches }
   if (matches.length === 1) return directoryMarket(matches[0].marketKey)
   const rows = db.prepare(`
@@ -152,13 +152,17 @@ function resolveMarket(text, preferredMarket) {
   const named = rows.find((row) => normalized.includes(row.name.toLocaleLowerCase("en-IN")))
   if (named) return named
   const placeCandidates = [
-    normalized.match(/\b(?:in|at)\s+([\p{L}\p{M}-]+)/u)?.[1],
-    normalized.match(/([\p{L}\p{M}-]+)\s+mandi\b/u)?.[1],
-    normalized.match(/([\p{L}\p{M}-]+)\s+में/u)?.[1],
+    normalized.match(/\b(?:in|at|near)\s+([\p{L}\p{M}-]+)/u)?.[1],
+    normalized.match(/([\p{L}\p{M}-]+)\s+(?:mandi|market)\b/u)?.[1],
+    normalized.match(/([\p{L}\p{M}-]+)\s+(?:mein|me|में|मंडी)(?:\s|$)/u)?.[1],
   ].filter(Boolean)
-  if (placeCandidates.some((candidate) => (
-    !genericMarketWords.has(candidate) && !resolveCrop(candidate)
-  ))) return null
+  for (const candidate of placeCandidates) {
+    if (genericMarketWords.has(candidate) || resolveCrop(candidate)) continue
+    const fuzzyMatches = findDirectoryMandiMatches(candidate)
+    if (fuzzyMatches.length > 1) return { ambiguous: fuzzyMatches }
+    if (fuzzyMatches.length === 1) return directoryMarket(fuzzyMatches[0].marketKey)
+    return null
+  }
   return preferredMarket ? directoryMarket(String(preferredMarket)) : null
 }
 
@@ -443,7 +447,7 @@ app.post("/api/query", (request, response) => {
   if (explicitState && market && !explicitDistrict) {
     const normalizedText = ` ${String(text).toLocaleLowerCase("en-IN").normalize("NFC")
       .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()} `
-    const namedMarket = findDirectoryMandiMatches(text).find((entry) => (
+    const namedMarket = findDirectoryMandiMatches(text, { allowFuzzy: false }).find((entry) => (
       entry.state === explicitState
       && [entry.mandi, entry.marketKey, entry.mandi.toLocaleLowerCase("en-IN")]
         .some((name) => normalizedText.includes(` ${String(name).toLocaleLowerCase("en-IN")

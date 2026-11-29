@@ -199,8 +199,8 @@ export function listMandis(database, state, district, today) {
   }))
 }
 
-export function findDirectoryMandi(text) {
-  return findDirectoryMandiMatches(text)[0] ?? null
+export function findDirectoryMandi(text, options) {
+  return findDirectoryMandiMatches(text, options)[0] ?? null
 }
 
 function editDistance(left, right) {
@@ -221,7 +221,7 @@ function editDistance(left, right) {
   return previous[right.length]
 }
 
-export function findDirectoryMandiMatches(text) {
+export function findDirectoryMandiMatches(text, { allowFuzzy = true } = {}) {
   const normalizedText = normalize(text)
   const paddedText = ` ${normalizedText} `
   const tokens = normalizedText.split(" ").filter((token) => token.length >= 4)
@@ -239,6 +239,7 @@ export function findDirectoryMandiMatches(text) {
         score = 0
         break
       }
+      if (!allowFuzzy) continue
       for (const aliasWord of alias.split(" ")) {
         if (aliasWord.length < 4) continue
         for (const token of tokens) {

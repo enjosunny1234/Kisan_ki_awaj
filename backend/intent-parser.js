@@ -50,7 +50,7 @@ export function findMandiId(text) {
   for (const [id, aliases] of Object.entries(mandiAliases)) {
     if (aliases.some((alias) => normalized.includes(alias))) return id
   }
-  return findDirectoryMandi(normalized)?.marketKey ?? null
+  return findDirectoryMandi(normalized, { allowFuzzy: false })?.marketKey ?? null
 }
 
 export function isLocalPriceQuery(text) {

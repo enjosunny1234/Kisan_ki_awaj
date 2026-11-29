@@ -58,6 +58,56 @@ test("market-only and state searches return saved prices from SQLite", async (t)
   assert.equal(stateResult.intent, "price_lookup")
   assert.equal(stateResult.price.market, "Budaun")
 
+  const contextualEnglishResponse = await fetch(`${base}/api/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "What is the price of wheat?",
+      contextMarket: "budaun",
+    }),
+  })
+  const contextualEnglishResult = await contextualEnglishResponse.json()
+  assert.equal(contextualEnglishResponse.status, 200)
+  assert.equal(contextualEnglishResult.intent, "price_lookup")
+  assert.equal(contextualEnglishResult.market.name, "Budaun")
+  assert.equal(contextualEnglishResult.price.modal_price, 2500)
+
+  const contextualHindiResponse = await fetch(`${base}/api/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "गेहूँ का भाव बताओ",
+      contextMarket: "budaun",
+    }),
+  })
+  const contextualHindiResult = await contextualHindiResponse.json()
+  assert.equal(contextualHindiResponse.status, 200)
+  assert.equal(contextualHindiResult.market.name, "Budaun")
+
+  const nearbyEnglishResponse = await fetch(`${base}/api/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "wheat price near me",
+      contextMarket: "budaun",
+    }),
+  })
+  const nearbyEnglishResult = await nearbyEnglishResponse.json()
+  assert.equal(nearbyEnglishResponse.status, 200)
+  assert.equal(nearbyEnglishResult.market.name, "Budaun")
+
+  const fuzzyMandiResponse = await fetch(`${base}/api/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "Bareily mandi mein gehu ka rate",
+      contextMarket: "budaun",
+    }),
+  })
+  const fuzzyMandiResult = await fuzzyMandiResponse.json()
+  assert.equal(fuzzyMandiResponse.status, 200)
+  assert.equal(fuzzyMandiResult.requestedMarket.name, "Bareilly")
+
   const emptyStateResponse = await fetch(`${base}/api/query`, {
     method: "POST",
     headers: { "content-type": "application/json" },
