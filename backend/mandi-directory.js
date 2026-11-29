@@ -151,6 +151,15 @@ export function findDirectoryMandi(text) {
   return null
 }
 
+export function matchDirectoryMandi(state, mandi) {
+  const normalizedState = normalize(state)
+  const normalizedMandi = normalize(mandi)
+  return mandiDirectory.find((entry) => (
+    normalize(entry.state) === normalizedState
+    && [entry.mandi, entry.marketKey].some((name) => normalize(name) === normalizedMandi)
+  )) ?? null
+}
+
 export function recentPriceCutoff(today) {
   return cutoffDate(today)
 }

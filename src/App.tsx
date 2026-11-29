@@ -39,9 +39,11 @@ type QueryReply = {
   threshold: number | null
   localQuery?: boolean
   price?: Price
+  prices?: Price[]
   bestMarket?: Price | null
   crop?: { id: string; name: string; emoji: string }
   market?: { id: string; name: string }
+  state?: string
   direction?: "above" | "below"
   alerts?: PriceAlert[]
   ranking?: { rows: Price[]; top: Price[]; bottom: Price[] }
@@ -737,6 +739,8 @@ function App() {
           text: cleaned,
           contextCrop: result?.crop?.id,
           contextMarket: result?.market?.id ?? marketId,
+          contextState: stateFilter || undefined,
+          contextDistrict: districtFilter || undefined,
           lat: coordinates?.lat,
           lng: coordinates?.lng,
         }),
@@ -772,8 +776,8 @@ function App() {
           const marketName = payload.market?.name ?? selectedMarket?.mandi
           const message = marketName
             ? language === "hi"
-              ? `${marketName} मंडी में आज इस फसल का सहेजा भाव नहीं है। पास की मंडी का भाव देखने के लिए नीचे का बटन दबाएँ।`
-              : `No saved price is available for this crop in ${marketName} today. Use the nearby-price button below.`
+              ? `${marketName} मंडी में आज इस फसल का सहेजा भाव नहीं है। पास की मंडी देखने के लिए नीचे का बटन दबाएँ; लाइव भाव के लिए .env में API_KEY और RESOURCE_ID भरकर डेटा sync करें।`
+              : `No saved price is available for this crop in ${marketName} today. Use the nearby-price button, or set API_KEY and RESOURCE_ID in .env and sync for live prices.`
             : featureText.noPriceToday
           setError(message)
           setLocationMessage(message)
@@ -834,6 +838,27 @@ function App() {
         speak(language === "hi"
           ? "आज का भाव, कल का भाव, पिछले हफ्ते का रुझान, मंडी की तुलना या भाव अलर्ट पूछें।"
           : "Ask for today's or yesterday's price, a seven-day trend, mandi rankings, or a price alert.")
+        return
+      }
+      if (payload.intent === "market_prices" || payload.intent === "state_prices") {
+        setResult(payload)
+        const prices = payload.prices ?? []
+        const scopeName = payload.market?.name ?? payload.state ?? ""
+        if (!prices.length) {
+          const message = language === "hi"
+            ? `${scopeName} के लिए कोई सहेजा हुआ मंडी भाव नहीं है। असली भाव के लिए .env में API_KEY और RESOURCE_ID भरकर डेटा sync करें।`
+            : `No saved mandi prices are available for ${scopeName}. Set API_KEY and RESOURCE_ID in .env, then sync market data for live prices.`
+          setError(message)
+          speak(message)
+          return
+        }
+        const firstPrice = prices[0]
+        const cropName = t.crops[firstPrice.cropId as keyof typeof t.crops] ?? firstPrice.crop
+        const date = firstPrice.arrival_date ?? firstPrice.date
+        const message = language === "hi"
+          ? `${scopeName} के ${prices.length} सहेजे भाव मिले। ${firstPrice.market} में ${cropName} ${formatPrice(firstPrice.modal_price)} रुपये प्रति क्विंटल, ${date}, ${firstPrice.source}.`
+          : `Found ${prices.length} saved prices for ${scopeName}. ${firstPrice.crop} in ${firstPrice.market}: ${formatPrice(firstPrice.modal_price)} rupees per quintal, ${date}, ${firstPrice.source}.`
+        speak(message)
         return
       }
       if (payload.intent === "set_alert" && payload.crop && payload.market) {
@@ -902,7 +927,7 @@ function App() {
     } finally {
       setStatus("idle")
     }
-  }, [chooseMarket, confirmAlert, coordinates, featureText, focusLocationSelectors, language, loadAlerts, marketId, pendingAlert, result, selectedMarket, speak, speakWithMetadata, t])
+  }, [chooseMarket, confirmAlert, coordinates, districtFilter, featureText, focusLocationSelectors, language, loadAlerts, marketId, pendingAlert, result, selectedMarket, speak, speakWithMetadata, stateFilter, t])
 
   function startListening() {
     if (status === "listening") {
@@ -1342,6 +1367,28 @@ function App() {
             {(result.intent === "highest_crop" || result.intent === "lowest_crop") && (
               <p className="rank-note">{language === "hi" ? "अलग-अलग फसलों का भाव गुणवत्ता के कारण सीधे तुलनीय नहीं है; सभी भाव प्रति क्विंटल हैं।" : "Different crops are not comparable by quality; all prices are per quintal."}</p>
             )}
+          </section>
+        )}
+
+        {(result?.intent === "market_prices" || result?.intent === "state_prices") && (
+          <section className="ranking-card market-prices-card">
+            <h2>{language === "hi"
+              ? `${result.market?.name ?? result.state} के सहेजे मंडी भाव`
+              : `Saved mandi prices · ${result.market?.name ?? result.state}`}</h2>
+            <div className="market-prices-list">
+              {(result.prices ?? []).map((price) => (
+                <article className="market-price-row" key={`${price.marketId}-${price.cropId}`}>
+                  <div>
+                    <strong>{t.crops[price.cropId as keyof typeof t.crops] ?? price.crop}</strong>
+                    <small>{price.market} · {price.arrival_date ?? price.date}{price.isStale ? ` · ${language === "hi" ? "पुराना" : "stale"}` : ""}</small>
+                  </div>
+                  <div>
+                    <strong>₹{formatPrice(price.modal_price)}</strong>
+                    <small>{price.source} · {language === "hi" ? "प्रति क्विंटल" : "per quintal"}</small>
+                  </div>
+                </article>
+              ))}
+            </div>
           </section>
         )}
 

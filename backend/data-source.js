@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { mandiDirectory, matchDirectoryMandi } from "./mandi-directory.js"
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const dataset = JSON.parse(readFileSync(path.join(directory, "data", "prices.json"), "utf8"))
+const supportedStates = [...new Set(mandiDirectory.map((entry) => entry.state))]
 const aliases = new Map()
 const queryWordsToIgnore = new Set([
   "price", "prices", "rate", "rates", "bhav", "bhaav", "bhao", "daam", "dam",
@@ -136,22 +138,26 @@ function numericPrice(value) {
 export function normalizeApiRecord(record) {
   const crop = resolveCrop(record?.commodity)
   const market = normalizeMarket(record?.market)
+  const rawState = String(record?.state ?? "").trim()
+  const state = supportedStates.find((name) => normalize(name) === normalize(rawState)) ?? rawState
   const date = arrivalDateToIso(record?.arrival_date)
   const modalPrice = numericPrice(record?.modal_price)
   if (
-    normalize(record?.state) !== normalize("Uttar Pradesh")
+    !state
     || !crop
     || !market
     || !date
     || modalPrice === null
   ) return null
 
+  const directoryMandi = matchDirectoryMandi(state, record.market)
+  const stateKey = normalize(state).replace(/\s+/g, "-")
   return {
     date,
-    state: "Uttar Pradesh",
+    state,
     district: String(record.district ?? "").trim(),
-    market: market.name,
-    marketKey: market.id,
+    market: directoryMandi?.mandi ?? market.name,
+    marketKey: directoryMandi?.marketKey ?? `${stateKey}:${market.id}`,
     commodity: crop.name,
     cropId: crop.id,
     minPrice: numericPrice(record.min_price),
@@ -167,34 +173,36 @@ export async function fetchMandiPrices({ apiKey, resourceId }) {
 
   const pageSize = 1000
   const allRows = []
-  let offset = 0
-  let total = null
   let pageCount = 0
 
-  while (total === null || offset < total) {
-    pageCount += 1
-    if (pageCount > 500) throw new Error("Stopped after 500 pages; data.gov.in pagination did not finish.")
-    const url = new URL(`https://api.data.gov.in/resource/${encodeURIComponent(resourceId)}`)
-    url.searchParams.set("api-key", apiKey)
-    url.searchParams.set("format", "json")
-    url.searchParams.set("filters[state]", "Uttar Pradesh")
-    url.searchParams.set("limit", String(pageSize))
-    url.searchParams.set("offset", String(offset))
+  for (const state of supportedStates) {
+    let offset = 0
+    let total = null
+    while (total === null || offset < total) {
+      pageCount += 1
+      if (pageCount > 500) throw new Error("Stopped after 500 pages; data.gov.in pagination did not finish.")
+      const url = new URL(`https://api.data.gov.in/resource/${encodeURIComponent(resourceId)}`)
+      url.searchParams.set("api-key", apiKey)
+      url.searchParams.set("format", "json")
+      url.searchParams.set("filters[state]", state)
+      url.searchParams.set("limit", String(pageSize))
+      url.searchParams.set("offset", String(offset))
 
-    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-    if (!response.ok) throw new Error(`data.gov.in request failed with HTTP ${response.status}.`)
-    const payload = await response.json()
-    if (!Array.isArray(payload.records)) {
-      const message = String(payload.message ?? payload.error ?? "data.gov.in response did not contain records.")
-      throw new Error(message.replaceAll(apiKey, "[redacted]"))
+      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+      if (!response.ok) throw new Error(`data.gov.in request failed with HTTP ${response.status}.`)
+      const payload = await response.json()
+      if (!Array.isArray(payload.records)) {
+        const message = String(payload.message ?? payload.error ?? "data.gov.in response did not contain records.")
+        throw new Error(message.replaceAll(apiKey, "[redacted]"))
+      }
+
+      const page = payload.records
+      allRows.push(...page.map(normalizeApiRecord).filter(Boolean))
+      const reportedTotal = Number(payload.total)
+      if (Number.isFinite(reportedTotal) && reportedTotal >= 0) total = reportedTotal
+      offset += page.length
+      if (page.length < pageSize || page.length === 0) break
     }
-
-    const page = payload.records
-    allRows.push(...page.map(normalizeApiRecord).filter(Boolean))
-    const reportedTotal = Number(payload.total)
-    if (Number.isFinite(reportedTotal) && reportedTotal >= 0) total = reportedTotal
-    offset += page.length
-    if (page.length < pageSize || page.length === 0) break
   }
 
   return allRows

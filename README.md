@@ -5,7 +5,7 @@ A mobile-first, voice-first mandi price assistant for farmers. Speech recognitio
 ## Features
 
 - Animated frosted Mandi File, language selection, speech and typed queries.
-- data.gov.in Agmarknet price sync for the ten supported crops in Uttar Pradesh.
+- data.gov.in Agmarknet price sync for the ten supported crops across the twelve states in the mandi directory.
 - SQLite snapshots with a unique daily market/crop key, 90-day retention, and a seven-snapshot price trend.
 - Yesterday and seven-day answers are read only from saved SQLite snapshots.
 - Persistent above/below price alerts with voice confirmation, active alert chips, and triggered-alert banners/notifications.
@@ -77,12 +77,13 @@ Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables only if 
 - `GET /api/rank-crops?mandi=bareilly&order=highest` — recent crop ranking in a mandi.
 - `GET /api/locations` — full mandi directory merged with recent-price metadata.
 - `GET /api/locations/states`, `/api/locations/districts?state=Uttar%20Pradesh`, and `/api/locations/mandis?state=Uttar%20Pradesh&district=Budaun` — cascading selector options, even when no prices are saved.
+- `GET /api/prices?market=bareilly` — all saved crop prices for a mandi; add `state=Punjab` and optional `district=`/`crop=` to search saved prices across a state or district.
 - `GET /api/status` — directory/price counts, latest saved price date, and last sync status.
 - `POST /api/query` — rule-based Hindi, English, and Hinglish voice intent handling.
 - `POST /api/alerts`, `GET /api/alerts`, and `DELETE /api/alerts/:id` — SQLite-backed price alerts.
 - `POST /api/admin/sync` — protected manual sync.
 
-Crop lookup accepts the configured crop aliases in supported Indian languages and tolerates small spelling or speech-recognition errors. It cannot provide a reliable price for crops outside the dataset.
+Crop lookup accepts the configured crop aliases in supported Indian languages and tolerates small spelling or speech-recognition errors. A mandi-only query lists all its saved crop prices; a state-only query lists saved prices for that state. It cannot provide a reliable price for crops outside the dataset.
 
 Price records include `arrival_date`, `source`, and `isStale`, along with the source field names. Quotes are compared in rupees per quintal. New public endpoints share the API's per-IP rate limit.
 
@@ -90,6 +91,7 @@ Price records include `arrival_date`, `source`, and `isStale`, along with the so
 
 - “Kal ka rate kya tha?”, “Yesterday's price?”, “Pichle hafte ka bhaav”, “Bhaav badha ya ghata?”
 - “Yahan ke mandi ka bhaav batao”, “Mere paas gehu ka rate”, “price here”, “nearby mandi price”, “local price”.
+- “Budaun mandi ka bhav” lists all saved crop prices in that mandi; “Uttar Pradesh gehu ka rate” lists saved wheat prices across that state.
 - “Meri mandi Bareilly hai”, “Meri mandi badlo”, “Meri location kya hai”.
 - “Alert lagao jab gehu 2500 ho jaye”, “Set an alert when wheat crosses 2500”, “Mere alerts dikhao”, “Alert hatao”. Alert creation asks for spoken and on-screen confirmation; Hindi number words such as “do hazaar paanch sau” are supported.
 - “Meri mandi Bareilly hai”, “Gehu sabse zyada kis mandi mein?”, “Gehu sabse sasta kahan hai?”, “Budaun mein sabse mehnga kaunsi cheez hai?”, “Poore UP mein gehu ka bhaav”.
@@ -97,7 +99,7 @@ Price records include `arrival_date`, `source`, and `isStale`, along with the so
 
 ## Fallback behavior
 
-Farmer price queries never call data.gov.in directly. They read saved SQLite snapshots and use a five-minute in-memory cache. Live prices retain the source and arrival date. If the database is empty and the initial sync fails or has no credentials, labeled sample rows are saved in SQLite with source `Sample data` and the current sample date. These figures are for demo/testing only and must not be treated as actual mandi rates. A later successful sync removes sample rows before storing live data.
+Farmer price queries never call data.gov.in directly. They read saved SQLite snapshots and use a five-minute in-memory cache. The scheduled sync requests each state represented in the static mandi directory and stores supported crop records in SQLite. Live prices retain the source and arrival date. If the database is empty and the initial sync fails or has no credentials, labeled sample rows are saved in SQLite with source `Sample data` and the current sample date. These figures are for demo/testing only and must not be treated as actual mandi rates. The demo sample covers only selected Uttar Pradesh mandis; other mandis correctly report that no saved rate is available until a successful sync adds data. A later successful sync removes sample rows before storing live data.
 
 If there is no saved quote for a crop/mandi, the API reports that no saved price is available. If fewer than two daily snapshots exist, yesterday's price is explicitly reported as not saved yet. The `backend/data/prices.json` file contains crop names and aliases only. The sync job retains 90 days of source snapshots.
 

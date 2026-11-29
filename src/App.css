@@ -1370,6 +1370,39 @@ input:focus-visible {
   font-size: 10px;
 }
 
+.market-prices-list {
+  display: grid;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.market-price-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid rgba(222, 238, 197, .1);
+}
+
+.market-price-row > div {
+  display: grid;
+  gap: 3px;
+}
+
+.market-price-row > div:last-child {
+  text-align: right;
+}
+
+.market-price-row strong {
+  font-size: 11px;
+}
+
+.market-price-row small {
+  color: rgba(231, 238, 215, .62);
+  font-size: 9px;
+}
+
 .triggered-banner {
   display: flex;
   align-items: center;

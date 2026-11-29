@@ -8,7 +8,7 @@ import { db } from "./database.js"
 import { getSampleDataset, resolveCrop } from "./data-source.js"
 import { findMandiId, parseIntent } from "./intent-parser.js"
 import { createLocationRouter } from "./location-api.js"
-import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import { listMandiDistricts, listMandiStates, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import {
   createPriceAlert,
   deletePriceAlert,
@@ -19,7 +19,7 @@ import {
   rankPrices,
   toPublicPrice,
 } from "./market-services.js"
-import { compareCropPrices, listCropPrices, readPrice } from "./prices.js"
+import { compareCropPrices, listScopedPrices, readPrice } from "./prices.js"
 import { indiaDate, syncMandiPrices } from "./sync.js"
 
 const app = express()
@@ -103,6 +103,32 @@ function directoryMarket(value) {
     WHERE market_key = ? OR lower(mandi) = lower(?)
     LIMIT 1
   `).get(String(value), String(value)) ?? null
+}
+
+function findStateInText(text) {
+  const normalize = (value) => String(value ?? "")
+    .toLocaleLowerCase("en-IN")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+    .trim()
+  const normalizedText = ` ${normalize(text)} `
+  const aliases = {
+    "Uttar Pradesh": ["uttar pradesh", "पूरे यूपी", "उत्तर प्रदेश", "यूपी", "poore up", "up state", "up mein"],
+    Punjab: ["punjab", "पंजाब"],
+    Haryana: ["haryana", "हरियाणा"],
+    Rajasthan: ["rajasthan", "राजस्थान"],
+    "Madhya Pradesh": ["madhya pradesh", "मध्य प्रदेश"],
+    Maharashtra: ["maharashtra", "महाराष्ट्र"],
+    Bihar: ["bihar", "बिहार"],
+    "West Bengal": ["west bengal", "पश्चिम बंगाल"],
+    Gujarat: ["gujarat", "गुजरात"],
+    Karnataka: ["karnataka", "कर्नाटक"],
+    "Tamil Nadu": ["tamil nadu", "तमिलनाडु"],
+    Telangana: ["telangana", "तेलंगाना"],
+  }
+  return listMandiStates(db).find((state) => (aliases[state] ?? [state]).some((alias) => (
+    normalizedText.includes(` ${normalize(alias)} `)
+  ))) ?? (normalize(text) === "up" ? "Uttar Pradesh" : null)
 }
 
 function resolveMarket(text, preferredMarket) {
@@ -336,26 +362,36 @@ app.get("/api/rank-crops", (request, response) => {
 })
 
 app.get("/api/prices", (request, response) => {
-  const market = request.query.market
-    ? savedMarket(request.query.market) ?? directoryMarket(request.query.market)
-    : null
+  const market = request.query.market ? savedMarket(request.query.market) ?? directoryMarket(request.query.market) : null
   if (request.query.market && !market) return response.status(400).json({ error: "Choose a mandi with saved data." })
   const crop = request.query.crop ? resolveCrop(request.query.crop) : null
   if (request.query.crop && !crop) return response.status(400).json({ error: "Unknown crop." })
-  const prices = market
-    ? listCropPrices(market.id).filter((price) => !crop || price.cropId === crop.id)
-    : []
+  const state = typeof request.query.state === "string" ? request.query.state.trim() : ""
+  const district = typeof request.query.district === "string" ? request.query.district.trim() : ""
+  if (!market && !state) return response.json([])
+  if (state && !listMandiStates(db).includes(state)) return response.status(400).json({ error: "Choose a supported state." })
+  if (state && district && !listMandiDistricts(db, state).includes(district)) {
+    return response.status(400).json({ error: "Choose a district in the selected state." })
+  }
+  const prices = listScopedPrices({
+    marketKey: market?.id,
+    state: market ? undefined : state,
+    district: market ? undefined : district || undefined,
+    cropId: crop?.id,
+  })
   return response.json(prices)
 })
 
 app.post("/api/query", (request, response) => {
   const text = typeof request.body?.text === "string" ? request.body.text.trim().slice(0, 500) : ""
   if (!text) return response.status(400).json({ error: "Please include a question to look up." })
+  const explicitState = findStateInText(text)
   const parsed = parseIntent(text, { crop: request.body?.contextCrop, marketId: request.body?.contextMarket })
-  const crop = resolveCrop(text) ?? dataset.crops.find((entry) => entry.id === parsed.crop) ?? null
+  const crop = resolveCrop(text) ?? (explicitState ? null : dataset.crops.find((entry) => entry.id === parsed.crop)) ?? null
+  const queryState = explicitState ?? (request.body?.contextState || null)
   const market = resolveMarket(
     text,
-    parsed.intent === "change_location" ? null : request.body?.contextMarket,
+    parsed.intent === "change_location" || explicitState ? null : request.body?.contextMarket,
   )
 
   if (parsed.intent === "my_location") {
@@ -378,11 +414,47 @@ app.post("/api/query", (request, response) => {
       market: market ? { id: market.id, name: market.name, state: market.state, district: market.district } : null,
     })
   }
-  if (parsed.intent === "repeat" || parsed.intent === "help") return response.json({ intent: parsed.intent })
+  if (parsed.intent === "repeat") return response.json({ intent: parsed.intent })
+  if (parsed.intent === "help" && !market && !queryState) return response.json({ intent: parsed.intent })
+  if (!market && queryState && ["highest_mandi", "lowest_mandi", "best_nearby"].includes(parsed.intent)) {
+    if (!crop) return response.status(404).json({ error: "Name a crop to compare prices.", code: "UNKNOWN_CROP" })
+    const ranking = rankPrices(db, {
+      cropId: crop.id,
+      order: parsed.intent === "lowest_mandi" ? "lowest" : "highest",
+      scope: "state",
+      state: queryState,
+      today: indiaDate(),
+    })
+    return response.json({
+      intent: parsed.intent,
+      crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
+      ranking,
+    })
+  }
+  if (!market && queryState) {
+    const prices = listScopedPrices({
+      state: queryState,
+      district: explicitState ? undefined : request.body?.contextDistrict || undefined,
+      cropId: crop?.id,
+    })
+    return response.json({
+      intent: "state_prices",
+      state: queryState,
+      crop: crop ? { id: crop.id, name: crop.name, emoji: crop.emoji } : null,
+      prices,
+    })
+  }
   if (!market && parsed.localQuery) {
     return response.status(400).json({ error: "Tell me your mandi or use the location button first.", code: "LOCATION_REQUIRED" })
   }
   if (!market) return response.status(404).json({ error: "Choose your mandi or name one with saved data.", code: "UNKNOWN_MANDI" })
+  if (!crop && ["help", "price_lookup"].includes(parsed.intent)) {
+    return response.json({
+      intent: "market_prices",
+      market: { id: market.id, name: market.name, state: market.state, district: market.district },
+      prices: listScopedPrices({ marketKey: market.id }),
+    })
+  }
 
   if (["highest_crop", "lowest_crop"].includes(parsed.intent)) {
     const result = rankCrops(db, {
