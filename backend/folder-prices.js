@@ -93,19 +93,18 @@ function aggregatePrice(database, cropRows, today) {
   })
   const currentMedian = median(cropRows.map((row) => row.modal_price))
   const previousMedian = previous.length ? median(previous) : null
-  const latest = [...cropRows].sort((left, right) => right.date.localeCompare(left.date))[0]
   const sources = [...new Set(cropRows.map((row) => row.source))]
   return {
-    ...toPublicPrice(latest, today),
-    crop: latest.commodity,
+    ...toPublicPrice(best, today),
+    crop: best.commodity,
     market: best.market,
     marketId: best.market_key,
     modal_price: currentMedian,
     today: currentMedian,
     min_price: Math.min(...cropRows.map((row) => row.min_price ?? row.modal_price)),
     max_price: Math.max(...cropRows.map((row) => row.max_price ?? row.modal_price)),
-    date: latest.date,
-    arrival_date: latest.arrival_date,
+    date: best.date,
+    arrival_date: best.arrival_date,
     source: sources.length === 1 ? sources[0] : "Mixed sources",
     isStale: cropRows.every((row) => row.date < today),
     change: previousMedian === null ? null : currentMedian - previousMedian,

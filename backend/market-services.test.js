@@ -11,7 +11,7 @@ import {
   rankPrices,
 } from "./market-services.js"
 import { listFolderPrices } from "./folder-prices.js"
-import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import { mandiDirectory, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import { indiaDate, syncMandiPrices } from "./sync.js"
 
 function makeDb() {
@@ -222,11 +222,20 @@ test("an empty failed sync inserts clearly labelled sample data into SQLite", as
   const rows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
   assert.equal(result.status, "error")
   assert.equal(result.sampleFallbackUsed, true)
-  assert.equal(result.sampleRowsAdded, 420)
-  assert.equal(rows, 420)
+  assert.ok(result.sampleRowsAdded >= 10_000)
+  assert.ok(rows >= 10_000)
   assert.equal(db.prepare("SELECT COUNT(DISTINCT crop_id) AS count FROM mandi_prices").get().count, 10)
   assert.equal(db.prepare("SELECT COUNT(DISTINCT date) AS count FROM mandi_prices").get().count, 7)
-  assert.equal(db.prepare("SELECT COUNT(DISTINCT market_key) AS count FROM mandi_prices").get().count, 6)
+  assert.ok(db.prepare("SELECT COUNT(DISTINCT market_key) AS count FROM mandi_prices").get().count > 100)
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'").get().count, 0)
+  for (const location of mandiDirectory) {
+    const prices = listFolderPrices(db, {
+      marketKey: location.marketKey,
+      state: location.state,
+      district: location.district,
+      today: indiaDate(),
+    })
+    assert.equal(prices.length, 10, `${location.mandi} should have all ten sample crops`)
+  }
   db.close()
 })

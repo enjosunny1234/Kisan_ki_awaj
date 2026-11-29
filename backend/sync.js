@@ -1,8 +1,9 @@
 import { db } from "./database.js"
 import { config } from "./config.js"
 import { fetchMandiPrices } from "./data-source.js"
-import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
+import { mandiDirectory, mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import { triggerPriceAlerts } from "./market-services.js"
+import { getSampleDataset } from "./data-source.js"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -12,6 +13,34 @@ const samplePrices = JSON.parse(readFileSync(path.join(
   "data",
   "sample-prices.json",
 ), "utf8"))
+const sampleDataset = getSampleDataset()
+const sampleBasePrices = Object.fromEntries([
+  ["wheat", 2550],
+  ["mustard", 6000],
+  ["potato", 1200],
+  ["onion", 1700],
+  ["rice", 2100],
+  ["maize", 1900],
+  ["gram", 5100],
+  ["tomato", 2200],
+  ["bajra", 2250],
+  ["sugarcane", 340],
+])
+const sampleOverrides = new Map(samplePrices.map((row) => [`${row[0]}|${row[4]}`, row[6]]))
+const allSamplePrices = mandiDirectory.flatMap((location, marketIndex) => sampleDataset.crops.map((crop) => {
+  const override = sampleOverrides.get(`${location.marketKey}|${crop.id}`)
+  const regionalOffset = (marketIndex % 9) * 10
+  const price = override ?? sampleBasePrices[crop.id] + regionalOffset
+  return [
+    location.marketKey,
+    location.mandi,
+    location.state,
+    location.district,
+    crop.id,
+    crop.name,
+    price,
+  ]
+}))
 
 function insertRows(database, rows) {
   const insertPrice = database.prepare(`
@@ -78,7 +107,7 @@ export function insertSamplePrices(database = db, today = indiaDate()) {
       }
     }
     return rowsAdded
-  })(samplePrices)
+  })(allSamplePrices)
 }
 
 export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiPrices } = {}) {
@@ -93,7 +122,10 @@ export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiP
   try {
     const rows = await fetchPrices({ apiKey: config.apiKey, resourceId: config.resourceId })
     if (rows.length) {
-      database.prepare("DELETE FROM mandi_prices WHERE source = 'Sample data'").run()
+      const deleteSample = database.prepare(`
+        DELETE FROM mandi_prices WHERE source = 'Sample data' AND market_key = ? AND crop_id = ?
+      `)
+      for (const row of rows) deleteSample.run(row.marketKey, row.cropId)
       rowsAdded = insertRows(database, rows)
     }
     mergeSyncedMandis(database)
@@ -107,14 +139,12 @@ export async function syncMandiPrices({ database = db, fetchPrices = fetchMandiP
   } catch (error) {
     errors.push(redactedError(error))
   }
-  const liveRows = database.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'").get().count
-  if (liveRows === 0) {
-    database.prepare("DELETE FROM mandi_prices WHERE source = 'Sample data'").run()
-    sampleRowsAdded = insertSamplePrices(database)
-    sampleFallbackUsed = sampleRowsAdded > 0
-  }
+  sampleRowsAdded = insertSamplePrices(database)
+  sampleFallbackUsed = database.prepare(`
+    SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'
+  `).get().count > 0
   mergeSyncedMandis(database)
-  if (!sampleFallbackUsed) triggeredAlerts = triggerPriceAlerts(database)
+  triggeredAlerts = triggerPriceAlerts(database)
 
   const completedAt = new Date().toISOString()
   const status = errors.length === 0 ? "success" : rowsAdded > 0 ? "partial" : "error"

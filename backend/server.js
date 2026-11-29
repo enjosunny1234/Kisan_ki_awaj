@@ -253,7 +253,11 @@ app.get("/api/status", (_request, response) => {
     samplePriceRows,
     latestPriceDate: db.prepare("SELECT MAX(date) AS date FROM mandi_prices").get().date ?? null,
     latestArrivalDate: db.prepare("SELECT MAX(arrival_date) AS date FROM mandi_prices").get().date ?? null,
-    dataSource: livePriceRows > 0 ? "live" : samplePriceRows > 0 ? "sample" : "empty",
+    dataSource: livePriceRows > 0 && samplePriceRows > 0
+      ? "mixed"
+      : livePriceRows > 0
+        ? "live"
+        : samplePriceRows > 0 ? "sample" : "empty",
     lastSyncTime: lastSync?.completed_at ?? null,
     lastSyncResult: lastSync ? {
       status: lastSync.status,
@@ -703,9 +707,14 @@ if (!process.env.VERCEL) {
   const server = app.listen(config.port, "0.0.0.0", () => {
     console.log(`Kisan Awaaz API listening on ${config.port}; SQLite storage ready.`)
     const savedRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count
-    const sampleRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
-    const sampleDates = db.prepare("SELECT COUNT(DISTINCT date) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
-    if (savedRows === 0 || (sampleRows > 0 && sampleDates < 7)) scheduleSync()
+    const savedPairs = db.prepare(`
+      SELECT COUNT(DISTINCT state || ':' || market || ':' || crop_id) AS count FROM mandi_prices
+    `).get().count
+    const expectedPairs = db.prepare(`
+      SELECT COUNT(DISTINCT state || ':' || mandi) AS count FROM mandi_locations
+    `).get().count
+      * dataset.crops.length
+    if (savedRows === 0 || savedPairs < expectedPairs) scheduleSync()
   })
 
   cron.schedule("0 9,15 * * *", () => scheduleSync(), { timezone: "Asia/Kolkata" })
