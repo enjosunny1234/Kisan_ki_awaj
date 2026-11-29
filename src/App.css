@@ -441,6 +441,48 @@ input:focus-visible {
   font-size: 11px;
 }
 
+.location-retry,
+.location-list-error button,
+.home-location-guidance button {
+  border: 1px solid rgba(191, 225, 148, .32);
+  border-radius: 10px;
+  padding: 6px 10px;
+  color: #edf4df;
+  background: rgba(210, 235, 179, .1);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.location-retry {
+  margin-top: 6px;
+}
+
+.location-list-error,
+.home-location-guidance {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 8px auto 0;
+  color: rgba(239, 244, 224, .8);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.home-location-guidance p {
+  width: 100%;
+  margin: 0;
+}
+
+.home-location-guidance button:hover,
+.location-retry:hover,
+.location-list-error button:hover {
+  border-color: rgba(191, 225, 148, .6);
+  background: rgba(210, 235, 179, .18);
+}
+
 .greeting {
   min-height: 43px;
   display: grid;

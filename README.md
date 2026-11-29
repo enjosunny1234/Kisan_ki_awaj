@@ -7,11 +7,12 @@ A mobile-first, voice-first mandi price assistant for farmers. Speech recognitio
 - Animated frosted Mandi File, language selection, speech and typed queries.
 - data.gov.in Agmarknet price sync for the ten supported crops in Uttar Pradesh.
 - SQLite snapshots with a unique daily market/crop key, 90-day retention, and a seven-snapshot price trend.
-- Yesterday and seven-day answers are read only from saved SQLite snapshots; the app does not invent fallback prices.
+- Yesterday and seven-day answers are read only from saved SQLite snapshots.
 - Persistent above/below price alerts with voice confirmation, active alert chips, and triggered-alert banners/notifications.
-- Location-aware mandi selection from recent saved prices, followed by state, district, and mandi selectors.
+- A static mandi directory, independent of price-sync availability, with state/district/mandi selectors and approximate coordinates.
+- Geolocation-based nearest mandi suggestions, recent-price indicators, and nearby-price fallback.
 - Recent-data mandi rankings, crop rankings, and nearby comparisons (rupees per quintal).
-- Automatic sync on server start and at 09:00 and 15:00 Asia/Kolkata.
+- Sync on server start when the price table is empty, then at 09:00 and 15:00 Asia/Kolkata.
 - Five-minute query cache, per-IP public API rate limits, and a secret-protected manual sync.
 - Latest-snapshot stale notices; missing saved prices and missing history are reported without a fabricated value.
 - Interactive Kinetic Grid component demo at `http://localhost:5173/demo`.
@@ -49,7 +50,7 @@ Start the app:
 npm run dev
 ```
 
-Open the Vite URL (normally `http://localhost:5173`). The Vite server proxies `/api` requests to Express on port `3000`. If credentials are absent or the upstream service is unavailable, the app still starts and shows only saved SQLite prices; missing quotes are reported without a fallback number.
+Open the Vite URL (normally `http://localhost:5173`). The Vite server proxies `/api` requests to Express on port `3000`. The mandi directory is seeded independently of price data. When the database has no prices and sync fails or has no credentials, clearly labeled `Sample data` is inserted into SQLite for the demo; it is not live market data.
 
 The first sync is attempted automatically at backend startup. To run it manually, use either the hidden admin page at `http://localhost:5173/admin` and enter `ADMIN_SYNC_SECRET`, or:
 
@@ -64,17 +65,19 @@ The endpoint returns its status, rows added, and any errors. Sync results are al
 
 Import this repository into Vercel and keep the detected build command (`npm run build`) and output directory (`dist`). The `vercel.json` routes `/api/*` to the Express serverless function and sends frontend routes to the Vite app. No separate Node server or cron job runs in Vercel; its SQLite database is temporary per function instance, so saved prices and alerts are not persistent there. No sample prices are used when saved data is absent.
 
-Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables only if you later connect a persistent store and scheduled sync. Browser speech recognition requires microphone permission and a secure HTTPS deployment; use the language selector to choose the language you are speaking.
+Set `API_KEY` and `RESOURCE_ID` in Vercel project environment variables only if you later connect a persistent store and scheduled sync. Browser speech recognition requires microphone permission and a secure HTTPS deployment; use the language selector to choose the language you are speaking. A serverless SQLite database remains temporary per function instance.
 
 ## API
 
 - `GET /api/price?crop=wheat&market=bareilly` — latest saved quote, prior snapshot, and trend.
 - `GET /api/compare?crop=wheat` — saved mandi prices for the crop.
 - `GET /api/history?crop=wheat&mandi=bareilly` — up to seven saved snapshots and the prior-snapshot change.
-- `GET /api/nearby-mandis?lat=28.36&lng=79.43&crop=wheat` — nearest mandis with recent saved prices.
+- `GET /api/nearby-mandis?lat=28.36&lng=79.43&crop=wheat` — nearest three directory mandis and the nearest one with a recent saved price.
 - `GET /api/rank?crop=wheat&scope=nearby&order=highest&lat=28.36&lng=79.43&radius=100` — recent mandi ranking.
 - `GET /api/rank-crops?mandi=bareilly&order=highest` — recent crop ranking in a mandi.
-- `GET /api/locations` — mandi/state/district options backed by saved synced rows.
+- `GET /api/locations` — full mandi directory merged with recent-price metadata.
+- `GET /api/locations/states`, `/api/locations/districts?state=Uttar%20Pradesh`, and `/api/locations/mandis?state=Uttar%20Pradesh&district=Budaun` — cascading selector options, even when no prices are saved.
+- `GET /api/status` — directory/price counts, latest saved price date, and last sync status.
 - `POST /api/query` — rule-based Hindi, English, and Hinglish voice intent handling.
 - `POST /api/alerts`, `GET /api/alerts`, and `DELETE /api/alerts/:id` — SQLite-backed price alerts.
 - `POST /api/admin/sync` — protected manual sync.
@@ -86,15 +89,17 @@ Price records include `arrival_date`, `source`, and `isStale`, along with the so
 ## Voice examples
 
 - “Kal ka rate kya tha?”, “Yesterday's price?”, “Pichle hafte ka bhaav”, “Bhaav badha ya ghata?”
+- “Yahan ke mandi ka bhaav batao”, “Mere paas gehu ka rate”, “price here”, “nearby mandi price”, “local price”.
+- “Meri mandi Bareilly hai”, “Meri mandi badlo”, “Meri location kya hai”.
 - “Alert lagao jab gehu 2500 ho jaye”, “Set an alert when wheat crosses 2500”, “Mere alerts dikhao”, “Alert hatao”. Alert creation asks for spoken and on-screen confirmation; Hindi number words such as “do hazaar paanch sau” are supported.
 - “Meri mandi Bareilly hai”, “Gehu sabse zyada kis mandi mein?”, “Gehu sabse sasta kahan hai?”, “Budaun mein sabse mehnga kaunsi cheez hai?”, “Poore UP mein gehu ka bhaav”.
-- Use a mandi with saved data or select one on screen. Price questions keep the last crop/mandi context, and an explicitly named mandi takes precedence.
+- Price questions keep the last crop/mandi context; an explicitly named mandi takes precedence. If no mandi has been selected, nearby-price voice questions ask the farmer to choose a city/mandi or use the location button.
 
 ## Fallback behavior
 
-Farmer price queries never call data.gov.in directly. They read saved SQLite snapshots and use a five-minute in-memory cache. If sync fails or the upstream quota is exhausted, the latest saved quote remains available and is marked stale; the app displays and speaks (in the selected language) that the quote is from its saved date and today's update is not available yet.
+Farmer price queries never call data.gov.in directly. They read saved SQLite snapshots and use a five-minute in-memory cache. Live prices retain the source and arrival date. If the database is empty and the initial sync fails or has no credentials, labeled sample rows are saved in SQLite with source `Sample data` and the current sample date. These figures are for demo/testing only and must not be treated as actual mandi rates. A later successful sync removes sample rows before storing live data.
 
-If there is no saved quote for a crop/mandi, the API reports that no saved price is available. If fewer than two daily snapshots exist, yesterday's price is explicitly reported as not saved yet. The `backend/data/prices.json` file contains crop names and aliases only; it is not a source of prices. The sync job retains 90 days of source snapshots.
+If there is no saved quote for a crop/mandi, the API reports that no saved price is available. If fewer than two daily snapshots exist, yesterday's price is explicitly reported as not saved yet. The `backend/data/prices.json` file contains crop names and aliases only. The sync job retains 90 days of source snapshots.
 
 ## Docker Compose
 
@@ -111,5 +116,6 @@ The named `mandi_data` volume stores `/app/data/mandi.sqlite` across container r
 - Chrome on desktop or Android is recommended for the Web Speech API; support varies by browser and device.
 - Allow microphone access. If recognition is unavailable, type the question instead.
 - If the mic does not start, open Chrome's site settings for `localhost`, allow Microphone, choose the correct input device, and reload. Voice recognition may also need an internet connection.
-- Tap **Choose mandi from my location** and allow browser location access. Geolocation requires HTTPS or localhost. Coordinates are stored only in this browser's local storage and sent to this app's API to find the nearest mandi with recent saved prices. Permission denial, timeout, and unavailable data leave the state/district/mandi selectors available. Static mandi-centre coordinates are approximate; the API only returns a mandi when it also exists in synchronized SQLite data.
+- Tap **Choose mandi from my location** and allow browser location access. Geolocation requires HTTPS or localhost. Coordinates are stored only in this browser and sent to this app's rate-limited nearest-mandi endpoint; they are not logged or persisted by the server. Permission denial, timeout, and unavailable position are explained in the selected language, and the selectors are focused as a fallback.
+- Static directory mandis are independent of synchronized prices. It covers all 75 Uttar Pradesh districts and main market towns in Punjab, Haryana, Rajasthan, Madhya Pradesh, Maharashtra, Bihar, West Bengal, Gujarat, Karnataka, Tamil Nadu, and Telangana. Coordinates are approximate city/market-area centers, not surveyed market-yard coordinates; verify them locally before relying on distance rankings. A synced mandi absent from the directory is retained with null coordinates and excluded from distance searches.
 - Speech synthesis voices depend on the operating system. Browser microphone and speech APIs may require a secure origin outside `localhost`.

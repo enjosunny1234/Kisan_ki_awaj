@@ -9,8 +9,8 @@ import {
   getSavedPrice,
   haversineDistanceKm,
   rankPrices,
-  seedKnownMandiLocations,
 } from "./market-services.js"
+import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import { indiaDate, syncMandiPrices } from "./sync.js"
 
 function makeDb() {
@@ -47,14 +47,48 @@ function insertPrice(db, { date, marketKey = "bareilly", price, cropId = "wheat"
 
 test("calculates Haversine distance and returns nearest saved mandi prices", () => {
   const db = makeDb()
+  seedMandiDirectory(db)
   insertPrice(db, { date: "2026-11-29", marketKey: "bareilly", price: 2500 })
   insertPrice(db, { date: "2026-11-29", marketKey: "agra", price: 2400 })
-  seedKnownMandiLocations(db)
-  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM mandi_locations").get().count, 2)
+  mergeSyncedMandis(db)
+  assert.ok(db.prepare("SELECT COUNT(*) AS count FROM mandi_locations").get().count >= 130)
   assert.ok(Math.abs(haversineDistanceKm(28.367, 79.4304, 28.367, 79.4304)) < 0.001)
-  const nearest = findNearestMandis(db, 28.37, 79.43, "wheat", "2026-11-29")
+  assert.ok(Math.abs(haversineDistanceKm(0, 0, 0, 1) - 111.195) < 0.1)
+  const nearest = findNearestMandis(db, 28.37, 79.43, "wheat", "2026-11-29", null)
   assert.equal(nearest[0].marketId, "bareilly")
-  assert.equal(nearest.length, 2)
+  assert.equal(nearest.filter((market) => market.hasRecentPrice).length, 2)
+  db.close()
+})
+
+test("nearest-mandi results exist without prices and prefer the nearest mandi that has one", () => {
+  const db = makeDb()
+  seedMandiDirectory(db)
+  insertPrice(db, { date: "2026-11-29", marketKey: "agra", price: 2400 })
+  mergeSyncedMandis(db)
+  const allNearby = findNearestMandis(db, 28.36, 79.43, null, "2026-11-29", null)
+  const closest = allNearby[0]
+  const closestWithPrice = allNearby.find((location) => location.hasRecentPrice)
+  assert.equal(closest.marketId, "bareilly")
+  assert.equal(closest.hasRecentPrice, false)
+  assert.equal(closestWithPrice.marketId, "agra")
+  assert.ok(allNearby.length >= 130)
+  db.close()
+})
+
+test("unknown synchronized mandis get null coordinates and are skipped by distance search", () => {
+  const db = makeDb()
+  seedMandiDirectory(db)
+  db.prepare(`
+    INSERT INTO mandi_prices VALUES
+      ('2026-11-29', 'Uttar Pradesh', 'Unknown District', 'Unlisted Yard', 'unlisted-yard',
+       'Wheat', 'wheat', 2380, 2420, 2400, '2026-11-29', 'Agmarknet via data.gov.in')
+  `).run()
+  mergeSyncedMandis(db)
+  const location = db.prepare("SELECT latitude, longitude FROM mandi_locations WHERE market_key = ?")
+    .get("unlisted-yard")
+  assert.deepEqual(location, { latitude: null, longitude: null })
+  const nearest = findNearestMandis(db, 28.36, 79.43, "wheat", "2026-11-29", null)
+  assert.equal(nearest.some((market) => market.marketId === "unlisted-yard"), false)
   db.close()
 })
 
@@ -121,5 +155,22 @@ test("saved alerts can be deleted and trigger when a sync inserts a crossing pri
   assert.equal(triggered[0].triggered_price, 2520)
   assert.equal(triggered[0].triggered_source, "Agmarknet via data.gov.in")
   assert.equal(db.prepare("SELECT status FROM price_alerts WHERE id = ?").get(above.id).status, "triggered")
+  db.close()
+})
+
+test("an empty failed sync inserts clearly labelled sample data into SQLite", async () => {
+  const db = makeDb()
+  const result = await syncMandiPrices({
+    database: db,
+    fetchPrices: async () => {
+      throw new Error("Missing API key")
+    },
+  })
+  const rows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'").get().count
+  assert.equal(result.status, "error")
+  assert.equal(result.sampleFallbackUsed, true)
+  assert.equal(result.sampleRowsAdded, 30)
+  assert.equal(rows, 30)
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM mandi_prices WHERE source != 'Sample data'").get().count, 0)
   db.close()
 })

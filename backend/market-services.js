@@ -1,4 +1,9 @@
-import { approximateMandiCoordinates } from "./database.js"
+import {
+  listMandiLocations,
+  mergeSyncedMandis,
+  recentPriceCutoff,
+  seedMandiDirectory,
+} from "./mandi-directory.js"
 
 const EARTH_RADIUS_KM = 6371
 
@@ -29,21 +34,6 @@ export function toPublicPrice(row, today) {
     isStale: row.date < today,
     unit: "rupees per quintal",
   }
-}
-
-function latestRows(db, whereSql = "", values = []) {
-  return db.prepare(`
-    SELECT p.* FROM mandi_prices p
-    JOIN (
-      SELECT state, market_key, crop_id, MAX(date) AS latest_date
-      FROM mandi_prices
-      ${whereSql ? `WHERE ${whereSql}` : ""}
-      GROUP BY state, market_key, crop_id
-    ) latest
-      ON p.state = latest.state AND p.market_key = latest.market_key
-      AND p.crop_id = latest.crop_id AND p.date = latest.latest_date
-    ORDER BY p.date DESC, p.market
-  `).all(...values)
 }
 
 export function getSavedPrice(db, cropId, marketKey, today) {
@@ -90,28 +80,38 @@ export function getHistory(db, cropId, marketKey, today) {
 }
 
 export function listSavedLocations(db) {
-  return db.prepare(`
-    SELECT DISTINCT state, district, market AS mandi, market_key AS marketId
-    FROM mandi_prices ORDER BY state, district, market
-  `).all()
+  return listMandiLocations(db, new Date().toISOString().slice(0, 10))
 }
 
 export function findNearestMandis(db, latitude, longitude, cropId, today, limit = 3) {
-  const cutoffDate = new Date(`${today}T00:00:00.000Z`)
-  cutoffDate.setUTCDate(cutoffDate.getUTCDate() - 2)
-  const rows = latestRows(db, `date >= ?${cropId ? " AND crop_id = ?" : ""}`, [
-    cutoffDate.toISOString().slice(0, 10),
-    ...(cropId ? [cropId] : []),
-  ])
-  const oneRowPerMarket = cropId ? rows : [...new Map(rows.map((row) => [row.market_key, row])).values()]
-  return oneRowPerMarket.flatMap((row) => {
-    const location = db.prepare("SELECT latitude, longitude FROM mandi_locations WHERE market_key = ?").get(row.market_key)
-    if (!location) return []
+  const cutoff = recentPriceCutoff(today)
+  const locations = listMandiLocations(db, today)
+  const findPrice = db.prepare(`
+    SELECT * FROM mandi_prices
+    WHERE market_key = ? AND date >= ? ${cropId ? "AND crop_id = ?" : ""}
+    ORDER BY date DESC, crop_id LIMIT 1
+  `)
+  const nearest = locations.flatMap((location) => {
+    if (!Number.isFinite(location.latitude) || !Number.isFinite(location.longitude)) return []
+    const row = cropId
+      ? findPrice.get(location.marketId, cutoff, cropId)
+      : findPrice.get(location.marketId, cutoff)
     return [{
-      ...toPublicPrice(row, today),
+      ...location,
+      ...(row ? toPublicPrice(row, today) : {}),
+      market: location.mandi,
+      marketId: location.marketId,
+      hasRecentPrice: Boolean(row),
+      priceStatus: row ? "recent" : "no-price-today",
+      modal_price: row?.modal_price ?? null,
+      arrival_date: row?.arrival_date ?? null,
+      source: row?.source ?? null,
+      date: row?.date ?? null,
+      isStale: row ? row.date < today : true,
       distanceKm: haversineDistanceKm(latitude, longitude, location.latitude, location.longitude),
     }]
-  }).sort((left, right) => left.distanceKm - right.distanceKm).slice(0, limit)
+  }).sort((left, right) => left.distanceKm - right.distanceKm)
+  return limit === null ? nearest : nearest.slice(0, limit)
 }
 
 export function rankPrices(db, { cropId, order = "highest", scope = "nearby", lat, lng, radius = 100, district, state, today }) {
@@ -199,7 +199,8 @@ export function triggerPriceAlerts(db, triggeredAt = new Date().toISOString()) {
   const active = db.prepare("SELECT * FROM price_alerts WHERE status = 'active'").all()
   const latest = db.prepare(`
     SELECT modal_price, date, arrival_date, source FROM mandi_prices
-    WHERE crop_id = ? AND market_key = ? AND date >= ? ORDER BY date DESC LIMIT 1
+    WHERE crop_id = ? AND market_key = ? AND date >= ? AND source != 'Sample data'
+    ORDER BY date DESC LIMIT 1
   `)
   const trigger = db.prepare(`
     UPDATE price_alerts
@@ -235,18 +236,4 @@ export function triggerPriceAlerts(db, triggeredAt = new Date().toISOString()) {
   return triggered
 }
 
-export function seedKnownMandiLocations(db) {
-  const insert = db.prepare(`
-    INSERT INTO mandi_locations (market_key, state, district, mandi, latitude, longitude)
-    SELECT market_key, state, district, market, ?, ?
-    FROM mandi_prices WHERE market_key = ? ORDER BY date DESC LIMIT 1
-    ON CONFLICT(market_key) DO UPDATE SET
-      state = excluded.state, district = excluded.district, mandi = excluded.mandi
-  `)
-  const seed = db.transaction(() => {
-    for (const [marketKey, coordinates] of Object.entries(approximateMandiCoordinates)) {
-      insert.run(coordinates[0], coordinates[1], marketKey)
-    }
-  })
-  seed()
-}
+export { mergeSyncedMandis, seedMandiDirectory }

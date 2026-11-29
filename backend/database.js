@@ -59,11 +59,31 @@ db.exec(`
     state TEXT NOT NULL,
     district TEXT NOT NULL,
     mandi TEXT NOT NULL,
-    latitude REAL NOT NULL,
-    longitude REAL NOT NULL
+    latitude REAL,
+    longitude REAL
   );
 `)
 
+const locationColumns = new Map(db.pragma("table_info(mandi_locations)").map((column) => [column.name, column]))
+if (locationColumns.get("latitude")?.notnull || locationColumns.get("longitude")?.notnull) {
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE mandi_locations RENAME TO mandi_locations_previous;
+      CREATE TABLE mandi_locations (
+        market_key TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        district TEXT NOT NULL,
+        mandi TEXT NOT NULL,
+        latitude REAL,
+        longitude REAL
+      );
+      INSERT INTO mandi_locations (market_key, state, district, mandi, latitude, longitude)
+        SELECT market_key, state, district, mandi, latitude, longitude
+        FROM mandi_locations_previous;
+      DROP TABLE mandi_locations_previous;
+    `)
+  })()
+}
 const alertColumns = new Set(db.pragma("table_info(price_alerts)").map((column) => column.name))
 for (const [column, definition] of Object.entries({
   triggered_price: "REAL",
@@ -74,17 +94,4 @@ for (const [column, definition] of Object.entries({
   if (!alertColumns.has(column)) {
     db.exec(`ALTER TABLE price_alerts ADD COLUMN ${column} ${definition}`)
   }
-}
-
-// Approximate mandi-centre coordinates; locations are only inserted for mandis
-// that actually occur in synchronized SQLite price rows.
-export const approximateMandiCoordinates = {
-  budaun: [28.0337, 79.1205],
-  bareilly: [28.367, 79.4304],
-  agra: [27.1767, 78.0081],
-  lucknow: [26.8467, 80.9462],
-  kanpur: [26.4499, 80.3319],
-  meerut: [28.9845, 77.7064],
-  aligarh: [27.8974, 78.088],
-  moradabad: [28.8386, 78.7733],
 }

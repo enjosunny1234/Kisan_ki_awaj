@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Bell, Cloud, Languages, Leaf, MapPin, Mic, RefreshC
 import { FrostedFolderLookbook, type FolderSheet } from "@/components/ui/frosted-folder-lookbook"
 import GlyphSwell from "@/components/ui/glyph-swell"
 import InteractiveFarmBackground from "@/components/ui/interactive-farm-background"
+import { geolocationErrorKind } from "@/lib/geolocation"
 import { languages, type LanguageKey } from "@/lib/languages"
 import "./App.css"
 
@@ -36,6 +37,7 @@ type Price = {
 type QueryReply = {
   intent: string
   threshold: number | null
+  localQuery?: boolean
   price?: Price
   bestMarket?: Price | null
   crop?: { id: string; name: string; emoji: string }
@@ -44,7 +46,7 @@ type QueryReply = {
   alerts?: PriceAlert[]
   ranking?: { rows: Price[]; top: Price[]; bottom: Price[] }
 }
-type ApiError = { error: string; code?: string }
+type ApiError = { error: string; code?: string; market?: { id: string; name: string } }
 
 type PriceAlert = {
   id: number
@@ -87,10 +89,17 @@ type MandiLocation = {
   district: string
   latitude: number | null
   longitude: number | null
-  date: string
-  arrival_date: string
-  source: string
+  date: string | null
+  arrival_date: string | null
+  source: string | null
+  hasRecentPrice: boolean
+  priceStatus?: "recent" | "no-price-today"
   isStale: boolean
+}
+type NearbyMandi = MandiLocation & {
+  market: string
+  distanceKm: number
+  modal_price: number | null
 }
 
 declare global {
@@ -110,8 +119,18 @@ type FeatureText = {
   noAlerts: string
   locationSecure: string
   locationTimeout: string
+  locationPermissionDenied: string
+  locationPositionUnavailable: string
   locationUnavailable: string
+  locationPrompt: string
   locationPrivacy: string
+  retry: string
+  directoryLoadError: string
+  noPriceToday: string
+  showNearbyPrice: string
+  locationAnswer: (market: string) => string
+  nearestSelected: (market: string, distance: string) => string
+  nearestFallback: (nearest: string, nearestDistance: string, selected: string, selectedDistance: string) => string
   selectState: string
   selectDistrict: string
   selectMarket: string
@@ -126,8 +145,17 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "हाँ, अलर्ट लगाएँ", no: "नहीं", directionAbove: "से ऊपर", directionBelow: "से नीचे",
     noAlerts: "कोई सक्रिय अलर्ट नहीं है।", locationSecure: "लोकेशन के लिए HTTPS या localhost खोलें।",
     locationTimeout: "लोकेशन मिलने में समय लगा। GPS जाँचकर फिर कोशिश करें।",
-    locationUnavailable: "इस जगह का ताज़ा सहेजा हुआ भाव नहीं मिला।",
+    locationPermissionDenied: "लोकेशन की अनुमति नहीं मिली। ब्राउज़र की साइट सेटिंग में Location को Allow करें, फिर प्रयास करें।",
+    locationPositionUnavailable: "डिवाइस की लोकेशन नहीं मिल सकी। GPS और लोकेशन सेवाएँ चालू करके फिर प्रयास करें।",
+    locationUnavailable: "आज का सहेजा हुआ भाव उपलब्ध नहीं है।",
+    locationPrompt: "राज्य, ज़िला और मंडी चुनें या अपनी लोकेशन इस्तेमाल करें।",
     locationPrivacy: "लोकेशन केवल इस डिवाइस पर रहती है और पास के सहेजे भाव खोजने में काम आती है।",
+    retry: "फिर प्रयास करें", directoryLoadError: "मंडी की सूची लोड नहीं हुई। फिर प्रयास करें।",
+    noPriceToday: "आज का भाव उपलब्ध नहीं",
+    showNearbyPrice: "पास की मंडी का भाव दिखाएँ",
+    locationAnswer: (market) => `आपकी नज़दीकी मंडी ${market} है। वहाँ`,
+    nearestSelected: (market, distance) => `${market} मंडी ${distance} किमी दूर है; उसका सहेजा भाव दिखा रहे हैं।`,
+    nearestFallback: (nearest, nearestDistance, selected, selectedDistance) => `सबसे पास ${nearest} मंडी ${nearestDistance} किमी दूर है, पर आज भाव नहीं है। ${selected} मंडी (${selectedDistance} किमी) का भाव दिखा रहे हैं।`,
     selectState: "राज्य चुनें", selectDistrict: "ज़िला चुनें", selectMarket: "मंडी चुनें",
     changeMarket: "मंडी बदलें", currentMarket: "आपकी मंडी",
     triggered: (crop: string, market: string, price: string) => `${market} में ${crop} का भाव ${price} रुपये हो गया है।`,
@@ -138,8 +166,17 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "Yes, set alert", no: "No", directionAbove: "or above", directionBelow: "or below",
     noAlerts: "There are no active alerts.", locationSecure: "Location needs HTTPS or localhost.",
     locationTimeout: "Location timed out. Check GPS and try again.",
-    locationUnavailable: "No recent saved price is available for this location.",
+    locationPermissionDenied: "Location permission was denied. Allow Location in your browser's site settings, then retry.",
+    locationPositionUnavailable: "Your device could not determine a position. Turn on GPS/location services and retry.",
+    locationUnavailable: "No saved price is available today.",
+    locationPrompt: "Choose a state, district and mandi, or use your location.",
     locationPrivacy: "Your location stays on this device and is used to find nearby saved prices.",
+    retry: "Try again", directoryLoadError: "The mandi list could not be loaded. Please retry.",
+    noPriceToday: "No price today",
+    showNearbyPrice: "Show nearby mandi price",
+    locationAnswer: (market) => `Your nearby mandi is ${market}. There,`,
+    nearestSelected: (market, distance) => `${market} mandi is ${distance} km away; showing its saved price.`,
+    nearestFallback: (nearest, nearestDistance, selected, selectedDistance) => `Nearest mandi ${nearest} is ${nearestDistance} km away but has no price today. Showing ${selected} at ${selectedDistance} km.`,
     selectState: "Select state", selectDistrict: "Select district", selectMarket: "Select mandi",
     changeMarket: "Change mandi", currentMarket: "Your mandi",
     triggered: (crop: string, market: string, price: string) => `${crop} in ${market} has reached ${price} rupees.`,
@@ -150,7 +187,14 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "ਹਾਂ, ਅਲਰਟ ਲਗਾਓ", no: "ਨਹੀਂ", directionAbove: "ਜਾਂ ਵੱਧ", directionBelow: "ਜਾਂ ਘੱਟ",
     noAlerts: "ਕੋਈ ਸਰਗਰਮ ਅਲਰਟ ਨਹੀਂ ਹੈ।", locationSecure: "ਥਾਂ ਲਈ HTTPS ਜਾਂ localhost ਖੋਲ੍ਹੋ।",
     locationTimeout: "ਥਾਂ ਲੱਭਣ ਦਾ ਸਮਾਂ ਮੁੱਕ ਗਿਆ। GPS ਜਾਂਚ ਕੇ ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
-    locationUnavailable: "ਇਸ ਥਾਂ ਲਈ ਕੋਈ ਨਵਾਂ ਸਾਂਭਿਆ ਭਾਅ ਨਹੀਂ ਮਿਲਿਆ।",
+    locationPermissionDenied: "ਥਾਂ ਦੀ ਇਜਾਜ਼ਤ ਨਹੀਂ ਮਿਲੀ। ਬ੍ਰਾਊਜ਼ਰ ਦੀਆਂ ਸਾਈਟ ਸੈਟਿੰਗਾਂ ਵਿੱਚ Location ਦੀ ਇਜਾਜ਼ਤ ਦਿਓ।",
+    locationPositionUnavailable: "ਡਿਵਾਈਸ ਦੀ ਥਾਂ ਨਹੀਂ ਮਿਲੀ। GPS ਚਾਲੂ ਕਰਕੇ ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    locationUnavailable: "ਅੱਜ ਲਈ ਕੋਈ ਸਾਂਭਿਆ ਭਾਅ ਨਹੀਂ ਹੈ।", locationPrompt: "ਰਾਜ, ਜ਼ਿਲ੍ਹਾ ਅਤੇ ਮੰਡੀ ਚੁਣੋ ਜਾਂ ਆਪਣੀ ਥਾਂ ਵਰਤੋ।",
+    retry: "ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ", directoryLoadError: "ਮੰਡੀ ਸੂਚੀ ਨਹੀਂ ਖੁੱਲ੍ਹੀ। ਮੁੜ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    noPriceToday: "ਅੱਜ ਦਾ ਭਾਅ ਨਹੀਂ", showNearbyPrice: "ਨੇੜਲੀ ਮੰਡੀ ਦਾ ਭਾਅ ਦਿਖਾਓ",
+    locationAnswer: (market) => `ਤੁਹਾਡੀ ਨੇੜਲੀ ਮੰਡੀ ${market} ਹੈ। ਉੱਥੇ`,
+    nearestSelected: (market, distance) => `${market} ਮੰਡੀ ${distance} ਕਿਮੀ ਦੂਰ ਹੈ; ਇਸਦਾ ਸਾਂਭਿਆ ਭਾਅ ਦਿਖਾ ਰਹੇ ਹਾਂ।`,
+    nearestFallback: (nearest, distance, selected, selectedDistance) => `ਸਭ ਤੋਂ ਨੇੜਲੀ ${nearest} ਮੰਡੀ ${distance} ਕਿਮੀ ਦੂਰ ਹੈ ਪਰ ਅੱਜ ਭਾਅ ਨਹੀਂ। ${selected} ਮੰਡੀ (${selectedDistance} ਕਿਮੀ) ਦਾ ਭਾਅ ਦਿਖਾ ਰਹੇ ਹਾਂ।`,
     locationPrivacy: "ਤੁਹਾਡੀ ਥਾਂ ਇਸ ਡਿਵਾਈਸ 'ਤੇ ਰਹਿੰਦੀ ਹੈ ਅਤੇ ਨੇੜਲੇ ਸਾਂਭੇ ਭਾਅ ਲੱਭਣ ਲਈ ਵਰਤੀ ਜਾਂਦੀ ਹੈ।",
     selectState: "ਰਾਜ ਚੁਣੋ", selectDistrict: "ਜ਼ਿਲ੍ਹਾ ਚੁਣੋ", selectMarket: "ਮੰਡੀ ਚੁਣੋ",
     changeMarket: "ਮੰਡੀ ਬਦਲੋ", currentMarket: "ਤੁਹਾਡੀ ਮੰਡੀ",
@@ -162,7 +206,14 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "हो, अलर्ट लावा", no: "नाही", directionAbove: "किंवा जास्त", directionBelow: "किंवा कमी",
     noAlerts: "कोणताही सक्रिय अलर्ट नाही.", locationSecure: "स्थानासाठी HTTPS किंवा localhost उघडा.",
     locationTimeout: "स्थान शोधण्याची वेळ संपली. GPS तपासून पुन्हा प्रयत्न करा.",
-    locationUnavailable: "या ठिकाणासाठी अलीकडील जतन केलेला भाव नाही.",
+    locationPermissionDenied: "स्थानाची परवानगी मिळाली नाही. ब्राउझरच्या साइट सेटिंग्जमध्ये Location ला परवानगी द्या.",
+    locationPositionUnavailable: "डिव्हाइसचे स्थान मिळाले नाही. GPS सुरू करून पुन्हा प्रयत्न करा.",
+    locationUnavailable: "आजचा जतन केलेला भाव उपलब्ध नाही.", locationPrompt: "राज्य, जिल्हा आणि बाजार निवडा किंवा स्थान वापरा.",
+    retry: "पुन्हा प्रयत्न करा", directoryLoadError: "बाजार यादी लोड झाली नाही. पुन्हा प्रयत्न करा.",
+    noPriceToday: "आजचा भाव नाही", showNearbyPrice: "जवळच्या बाजाराचा भाव दाखवा",
+    locationAnswer: (market) => `तुमचा जवळचा बाजार ${market} आहे. तेथे`,
+    nearestSelected: (market, distance) => `${market} बाजार ${distance} किमी दूर आहे; त्याचा जतन केलेला भाव दाखवत आहे.`,
+    nearestFallback: (nearest, distance, selected, selectedDistance) => `जवळचा ${nearest} बाजार ${distance} किमी दूर आहे, पण आज भाव नाही. ${selected} बाजाराचा (${selectedDistance} किमी) भाव दाखवत आहे.`,
     locationPrivacy: "तुमचे स्थान या डिव्हाइसवरच राहते आणि जवळचे जतन केलेले भाव शोधण्यासाठी वापरले जाते.",
     selectState: "राज्य निवडा", selectDistrict: "जिल्हा निवडा", selectMarket: "बाजार निवडा",
     changeMarket: "बाजार बदला", currentMarket: "तुमचा बाजार",
@@ -174,7 +225,14 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "হ্যাঁ, সতর্কতা সেট করুন", no: "না", directionAbove: "বা তার বেশি", directionBelow: "বা তার কম",
     noAlerts: "কোনও সক্রিয় সতর্কতা নেই।", locationSecure: "অবস্থানের জন্য HTTPS বা localhost খুলুন।",
     locationTimeout: "অবস্থান খুঁজতে সময় শেষ হয়েছে। GPS পরীক্ষা করে আবার চেষ্টা করুন।",
-    locationUnavailable: "এই অবস্থানের জন্য সাম্প্রতিক সংরক্ষিত দাম নেই।",
+    locationPermissionDenied: "অবস্থানের অনুমতি মেলেনি। ব্রাউজারের সাইট সেটিংসে Location অনুমতি দিন।",
+    locationPositionUnavailable: "ডিভাইসের অবস্থান পাওয়া যায়নি। GPS চালু করে আবার চেষ্টা করুন।",
+    locationUnavailable: "আজকের সংরক্ষিত দাম নেই।", locationPrompt: "রাজ্য, জেলা ও মাণ্ডি বাছুন অথবা অবস্থান ব্যবহার করুন।",
+    retry: "আবার চেষ্টা করুন", directoryLoadError: "মাণ্ডির তালিকা লোড হয়নি। আবার চেষ্টা করুন।",
+    noPriceToday: "আজ দাম নেই", showNearbyPrice: "কাছের মাণ্ডির দাম দেখান",
+    locationAnswer: (market) => `আপনার কাছের মাণ্ডি ${market}। সেখানে`,
+    nearestSelected: (market, distance) => `${market} মাণ্ডি ${distance} কিমি দূরে; তার সংরক্ষিত দাম দেখাচ্ছি।`,
+    nearestFallback: (nearest, distance, selected, selectedDistance) => `কাছের ${nearest} মাণ্ডি ${distance} কিমি দূরে, কিন্তু আজ দাম নেই। ${selected} মাণ্ডির (${selectedDistance} কিমি) দাম দেখাচ্ছি।`,
     locationPrivacy: "আপনার অবস্থান এই ডিভাইসেই থাকে এবং কাছের সংরক্ষিত দাম খুঁজতে ব্যবহৃত হয়।",
     selectState: "রাজ্য বাছুন", selectDistrict: "জেলা বাছুন", selectMarket: "মাণ্ডি বাছুন",
     changeMarket: "মাণ্ডি বদলান", currentMarket: "আপনার মাণ্ডি",
@@ -186,7 +244,14 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "ஆம், எச்சரிக்கை அமை", no: "இல்லை", directionAbove: "அல்லது அதிகம்", directionBelow: "அல்லது குறைவு",
     noAlerts: "செயலில் உள்ள எச்சரிக்கைகள் இல்லை.", locationSecure: "இருப்பிடத்திற்கு HTTPS அல்லது localhost தேவை.",
     locationTimeout: "இருப்பிட நேரம் முடிந்தது. GPS-ஐ சரிபார்த்து மீண்டும் முயற்சிக்கவும்.",
-    locationUnavailable: "இந்த இடத்திற்கு சமீபத்திய சேமித்த விலை இல்லை.",
+    locationPermissionDenied: "இருப்பிட அனுமதி மறுக்கப்பட்டது. உலாவி தள அமைப்புகளில் இருப்பிட அனுமதியை வழங்கவும்.",
+    locationPositionUnavailable: "சாதனத்தின் இருப்பிடத்தைக் கண்டறிய முடியவில்லை. GPS-ஐ இயக்கி மீண்டும் முயற்சிக்கவும்.",
+    locationUnavailable: "இன்றைய சேமித்த விலை இல்லை.", locationPrompt: "மாநிலம், மாவட்டம், மண்டியைத் தேர்ந்தெடுக்கவும் அல்லது இருப்பிடத்தைப் பயன்படுத்தவும்.",
+    retry: "மீண்டும் முயற்சி", directoryLoadError: "மண்டி பட்டியலை ஏற்ற முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
+    noPriceToday: "இன்று விலை இல்லை", showNearbyPrice: "அருகிலுள்ள மண்டி விலையைக் காட்டு",
+    locationAnswer: (market) => `உங்கள் அருகிலுள்ள மண்டி ${market}. அங்கே`,
+    nearestSelected: (market, distance) => `${market} மண்டி ${distance} கிமீ தொலைவில் உள்ளது; அதன் சேமித்த விலையைக் காட்டுகிறோம்.`,
+    nearestFallback: (nearest, distance, selected, selectedDistance) => `அருகிலுள்ள ${nearest} மண்டி ${distance} கிமீ தொலைவில் உள்ளது; இன்று விலை இல்லை. ${selected} மண்டியின் (${selectedDistance} கிமீ) விலையைக் காட்டுகிறோம்.`,
     locationPrivacy: "உங்கள் இருப்பிடம் இந்த சாதனத்தில் மட்டுமே இருக்கும்; அருகிலுள்ள சேமித்த விலைகளைத் தேடப் பயன்படும்.",
     selectState: "மாநிலத்தைத் தேர்ந்தெடு", selectDistrict: "மாவட்டத்தைத் தேர்ந்தெடு", selectMarket: "மண்டியைத் தேர்ந்தெடு",
     changeMarket: "மண்டியை மாற்று", currentMarket: "உங்கள் மண்டி",
@@ -198,7 +263,14 @@ const featureCopy: Partial<Record<LanguageKey, FeatureText>> = {
     yes: "అవును, అలర్ట్ పెట్టండి", no: "వద్దు", directionAbove: "లేదా ఎక్కువ", directionBelow: "లేదా తక్కువ",
     noAlerts: "క్రియాశీల అలర్ట్‌లు లేవు.", locationSecure: "స్థానం కోసం HTTPS లేదా localhost అవసరం.",
     locationTimeout: "స్థానం కనుగొనే సమయం ముగిసింది. GPS తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
-    locationUnavailable: "ఈ ప్రాంతానికి ఇటీవల సేవ్ చేసిన ధర లేదు.",
+    locationPermissionDenied: "స్థాన అనుమతి నిరాకరించబడింది. బ్రౌజర్ సైట్ సెట్టింగ్‌లలో Location అనుమతించండి.",
+    locationPositionUnavailable: "పరికరం స్థానం కనుగొనలేకపోయింది. GPS ఆన్ చేసి మళ్లీ ప్రయత్నించండి.",
+    locationUnavailable: "ఈరోజు సేవ్ చేసిన ధర లేదు.", locationPrompt: "రాష్ట్రం, జిల్లా, మండిని ఎంచుకోండి లేదా మీ స్థానాన్ని ఉపయోగించండి.",
+    retry: "మళ్లీ ప్రయత్నించండి", directoryLoadError: "మండి జాబితా లోడ్ కాలేదు. మళ్లీ ప్రయత్నించండి.",
+    noPriceToday: "ఈరోజు ధర లేదు", showNearbyPrice: "దగ్గరి మండి ధర చూపించండి",
+    locationAnswer: (market) => `మీ దగ్గరి మండి ${market}. అక్కడ`,
+    nearestSelected: (market, distance) => `${market} మండి ${distance} కి.మీ దూరంలో ఉంది; దాని సేవ్ చేసిన ధరను చూపిస్తున్నాం.`,
+    nearestFallback: (nearest, distance, selected, selectedDistance) => `దగ్గరలోని ${nearest} మండి ${distance} కి.మీ దూరంలో ఉంది, కానీ ఈరోజు ధర లేదు. ${selected} మండి (${selectedDistance} కి.మీ) ధర చూపిస్తున్నాం.`,
     locationPrivacy: "మీ స్థానం ఈ పరికరంలోనే ఉంటుంది; దగ్గరలోని సేవ్ చేసిన ధరలను కనుగొనడానికి ఉపయోగిస్తాం.",
     selectState: "రాష్ట్రాన్ని ఎంచుకోండి", selectDistrict: "జిల్లాను ఎంచుకోండి", selectMarket: "మండిని ఎంచుకోండి",
     changeMarket: "మండిని మార్చండి", currentMarket: "మీ మండి",
@@ -281,6 +353,8 @@ function App() {
   const [language, setLanguage] = useState<LanguageKey>("hi")
   const [marketId, setMarketId] = useState(() => localStorage.getItem("kisan-mandi") ?? "")
   const [locations, setLocations] = useState<MandiLocation[]>([])
+  const [locationListLoading, setLocationListLoading] = useState(true)
+  const [locationListError, setLocationListError] = useState("")
   const [stateFilter, setStateFilter] = useState("")
   const [districtFilter, setDistrictFilter] = useState("")
   const [coordinates, setCoordinates] = useState<{ lat: number; lng: number } | null>(() => {
@@ -291,7 +365,9 @@ function App() {
       return null
     }
   })
-  const [nearestMandis, setNearestMandis] = useState<Array<Price & { distanceKm: number }>>([])
+  const [nearestMandis, setNearestMandis] = useState<NearbyMandi[]>([])
+  const [nearestPricedMandi, setNearestPricedMandi] = useState<NearbyMandi | null>(null)
+  const [showNearbyHint, setShowNearbyHint] = useState(false)
   const [locationStatus, setLocationStatus] = useState<"idle" | "loading" | "done" | "error">("idle")
   const [locationMessage, setLocationMessage] = useState("")
   const [status, setStatus] = useState<"idle" | "listening" | "processing">("idle")
@@ -317,9 +393,11 @@ function App() {
   const featureText = feature(language)
   const selectedMarket = locations.find((market) => market.marketId === marketId) ?? null
   const availableStates = [...new Set(locations.map((location) => location.state))]
-  const districts = [...new Set(locations.filter((location) => !stateFilter || location.state === stateFilter).map((location) => location.district))]
+  const districts = stateFilter
+    ? [...new Set(locations.filter((location) => location.state === stateFilter).map((location) => location.district))]
+    : []
   const availableMandis = locations.filter((location) =>
-    (!stateFilter || location.state === stateFilter) && (!districtFilter || location.district === districtFilter))
+    stateFilter && districtFilter && location.state === stateFilter && location.district === districtFilter)
   const greeting = useMemo(() => greetingFor(language), [language])
   const dayPeriod = appHour < 12 ? "morning" : appHour < 17 ? "afternoon" : "evening"
 
@@ -372,23 +450,34 @@ function App() {
     setError(reason instanceof Error ? reason.message : "Could not load saved alerts.")
   }, [])
   const loadLocations = useCallback(async () => {
-    const response = await fetch("/api/locations")
-    if (!response.ok) throw new Error("Could not load mandis with saved prices.")
-    const savedLocations = await response.json() as MandiLocation[]
-    setLocations(savedLocations)
-    const preferred = localStorage.getItem("kisan-mandi")
-    const defaultMandi = savedLocations.find((location) => location.marketId === preferred)
-    if (defaultMandi) {
-      setMarketId(defaultMandi.marketId)
-      setStateFilter(defaultMandi.state)
-      setDistrictFilter(defaultMandi.district)
-      localStorage.setItem("kisan-mandi", defaultMandi.marketId)
-    } else {
-      setMarketId("")
-      setStateFilter("")
-      setDistrictFilter("")
+    setLocationListLoading(true)
+    setLocationListError("")
+    try {
+      const response = await fetch("/api/locations")
+      if (!response.ok) throw new Error(feature(language).directoryLoadError)
+      const directory = await response.json() as MandiLocation[]
+      if (!directory.length) throw new Error(feature(language).directoryLoadError)
+      setLocations(directory)
+      const preferred = localStorage.getItem("kisan-mandi")
+      const savedMandi = directory.find((location) => location.marketId === preferred)
+      if (savedMandi) {
+        setMarketId(savedMandi.marketId)
+        setStateFilter(savedMandi.state)
+        setDistrictFilter(savedMandi.district)
+        localStorage.setItem("kisan-mandi", savedMandi.marketId)
+      } else {
+        setMarketId("")
+        setStateFilter("")
+        setDistrictFilter("")
+      }
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : feature(language).directoryLoadError
+      setLocationListError(message)
+      throw reason
+    } finally {
+      setLocationListLoading(false)
     }
-  }, [])
+  }, [language])
   const loadDailyPrices = useCallback(async () => {
     if (!marketId) {
       setDailyPrices([])
@@ -417,6 +506,19 @@ function App() {
     void loadDailyPrices().catch(reportLoadError)
   }, [loadDailyPrices, reportLoadError])
 
+  const focusLocationSelectors = useCallback(() => {
+    document.getElementById("state-select")?.focus()
+  }, [])
+
+  const getNearbyMandis = useCallback(async (point: { lat: number; lng: number }) => {
+    const response = await fetch(`/api/nearby-mandis?lat=${point.lat}&lng=${point.lng}`)
+    if (!response.ok) throw new Error(feature(language).noNearby)
+    return await response.json() as {
+      rows: NearbyMandi[]
+      nearestWithPrice: NearbyMandi | null
+    }
+  }, [language])
+
   async function requestLocation() {
     setLocationStatus("loading")
     setLocationMessage("")
@@ -424,11 +526,13 @@ function App() {
     if (!window.isSecureContext && !isLocalhost) {
       setLocationStatus("error")
       setLocationMessage(featureText.locationSecure)
+      focusLocationSelectors()
       return
     }
     if (!navigator.geolocation) {
       setLocationStatus("error")
-      setLocationMessage(t.locationFailed)
+      setLocationMessage(featureText.locationPositionUnavailable)
+      focusLocationSelectors()
       return
     }
 
@@ -437,21 +541,34 @@ function App() {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
           enableHighAccuracy: false,
           maximumAge: 300_000,
-          timeout: 15_000,
+          timeout: 10_000,
         })
       })
       const point = { lat: position.coords.latitude, lng: position.coords.longitude }
       setCoordinates(point)
       localStorage.setItem("kisan-location", JSON.stringify(point))
-      const response = await fetch(`/api/nearby-mandis?lat=${point.lat}&lng=${point.lng}`)
-      if (!response.ok) throw new Error(t.locationFailed)
-      const nearbyResponse = await response.json() as { rows: Array<Price & { distanceKm: number }> }
+      const nearbyResponse = await getNearbyMandis(point)
       const nearby = nearbyResponse.rows
+      const nearest = nearby[0]
+      const selected = nearbyResponse.nearestWithPrice ?? nearest
       setNearestMandis(nearby)
+      setNearestPricedMandi(nearbyResponse.nearestWithPrice)
+      setShowNearbyHint(false)
       setResult(null)
-      if (nearby.length) {
-        chooseMarket(nearby[0].marketId)
-        setLocationMessage(t.locationDetected(`${nearby[0].market} (${Math.round(nearby[0].distanceKm)} km)`))
+      if (selected) {
+        chooseMarket(selected.marketId)
+        if (nearbyResponse.nearestWithPrice && nearest && !nearest.hasRecentPrice && nearest.marketId !== selected.marketId) {
+          setLocationMessage(featureText.nearestFallback(
+            nearest.market,
+            nearest.distanceKm.toFixed(1),
+            selected.market,
+            selected.distanceKm.toFixed(1),
+          ))
+        } else if (selected.hasRecentPrice) {
+          setLocationMessage(featureText.nearestSelected(selected.market, selected.distanceKm.toFixed(1)))
+        } else {
+          setLocationMessage(featureText.noNearby)
+        }
       } else {
         setLocationMessage(featureText.noNearby)
       }
@@ -459,11 +576,18 @@ function App() {
     } catch (reason) {
       setLocationStatus("error")
       if (typeof reason === "object" && reason !== null && "code" in reason) {
-        const code = (reason as GeolocationPositionError).code
-        setLocationMessage(code === 1 ? t.locationPermission : code === 3 ? featureText.locationTimeout : t.locationFailed)
+        const kind = geolocationErrorKind((reason as GeolocationPositionError).code)
+        const message = {
+          "permission-denied": featureText.locationPermissionDenied,
+          timeout: featureText.locationTimeout,
+          "position-unavailable": featureText.locationPositionUnavailable,
+          unknown: featureText.locationPositionUnavailable,
+        }[kind]
+        setLocationMessage(message)
       } else {
-        setLocationMessage(reason instanceof Error ? reason.message : t.locationFailed)
+        setLocationMessage(reason instanceof Error ? reason.message : featureText.noNearby)
       }
+      focusLocationSelectors()
     }
   }
 
@@ -475,8 +599,76 @@ function App() {
       setStateFilter(location.state)
       setDistrictFilter(location.district)
     }
+    setShowNearbyHint(false)
     setResult(null)
   }, [locations])
+
+  useEffect(() => {
+    if (!locations.length || !coordinates || marketId) return
+    let active = true
+    void getNearbyMandis(coordinates).then((nearby) => {
+      if (!active) return
+      setNearestMandis(nearby.rows)
+      setNearestPricedMandi(nearby.nearestWithPrice)
+      const selected = nearby.nearestWithPrice ?? nearby.rows[0]
+      if (selected) chooseMarket(selected.marketId)
+    }).catch((reason: unknown) => {
+      if (active) setLocationMessage(reason instanceof Error ? reason.message : featureText.noNearby)
+    })
+    return () => {
+      active = false
+    }
+  }, [chooseMarket, coordinates, featureText.noNearby, getNearbyMandis, locations.length, marketId])
+
+  useEffect(() => {
+    if (
+      !selectedMarket
+      || selectedMarket.hasRecentPrice
+      || coordinates
+      || nearestPricedMandi
+      || selectedMarket.latitude === null
+      || selectedMarket.longitude === null
+    ) return
+    let active = true
+    void getNearbyMandis({ lat: selectedMarket.latitude, lng: selectedMarket.longitude }).then((nearby) => {
+      if (!active) return
+      setNearestMandis(nearby.rows)
+      setNearestPricedMandi(nearby.nearestWithPrice)
+    }).catch((reason: unknown) => {
+      if (active) setLocationMessage(reason instanceof Error ? reason.message : featureText.noNearby)
+    })
+    return () => {
+      active = false
+    }
+  }, [coordinates, featureText.noNearby, getNearbyMandis, nearestPricedMandi, selectedMarket])
+
+  const showNearbyPrice = useCallback(async () => {
+    const point = coordinates ?? (selectedMarket?.latitude !== null && selectedMarket?.latitude !== undefined
+      && selectedMarket.longitude !== null && selectedMarket.longitude !== undefined
+      ? { lat: selectedMarket.latitude, lng: selectedMarket.longitude }
+      : null)
+    if (!point) {
+      setLocationMessage(featureText.locationPrompt)
+      focusLocationSelectors()
+      return
+    }
+    try {
+      const nearby = await getNearbyMandis(point)
+      setNearestMandis(nearby.rows)
+      setNearestPricedMandi(nearby.nearestWithPrice)
+      if (nearby.nearestWithPrice) {
+        chooseMarket(nearby.nearestWithPrice.marketId)
+        setLocationMessage(featureText.nearestSelected(
+          nearby.nearestWithPrice.market,
+          nearby.nearestWithPrice.distanceKm.toFixed(1),
+        ))
+      } else {
+        setLocationMessage(featureText.noNearby)
+      }
+    } catch (reason) {
+      setLocationMessage(reason instanceof Error ? reason.message : featureText.noNearby)
+    }
+  }, [chooseMarket, coordinates, featureText, focusLocationSelectors, getNearbyMandis, selectedMarket])
 
   const confirmAlert = useCallback(async () => {
     if (!pendingAlert) return
@@ -569,19 +761,52 @@ function App() {
           return
         }
         if ("code" in payload && payload.code === "LOCATION_REQUIRED") {
-          const message = language === "hi"
-            ? "पास की मंडियों की तुलना के लिए पहले लोकेशन चुनें।"
-            : "Use your location before comparing nearby mandis."
+          const message = featureText.locationPrompt
           setError(message)
+          setLocationMessage(message)
+          focusLocationSelectors()
+          speak(message)
+          return
+        }
+        if ("code" in payload && payload.code === "NO_PRICE") {
+          const marketName = payload.market?.name ?? selectedMarket?.mandi
+          const message = marketName
+            ? language === "hi"
+              ? `${marketName} मंडी में आज इस फसल का सहेजा भाव नहीं है। पास की मंडी का भाव देखने के लिए नीचे का बटन दबाएँ।`
+              : `No saved price is available for this crop in ${marketName} today. Use the nearby-price button below.`
+            : featureText.noPriceToday
+          setError(message)
+          setLocationMessage(message)
+          setShowNearbyHint(true)
           speak(message)
           return
         }
         throw new Error("error" in payload ? payload.error : "Could not find that price.")
       }
-      if (payload.intent === "change_location" && payload.market) {
-        chooseMarket(payload.market.id)
-        setLocationMessage(t.locationDetected(payload.market.name))
-        speak(t.locationDetected(payload.market.name))
+      if (payload.intent === "my_location") {
+        if (payload.market) {
+          const message = t.locationDetected(payload.market.name)
+          setLocationMessage(message)
+          speak(message)
+        } else {
+          const message = featureText.locationPrompt
+          setLocationMessage(message)
+          focusLocationSelectors()
+          speak(message)
+        }
+        return
+      }
+      if (payload.intent === "change_location") {
+        if (payload.market) {
+          chooseMarket(payload.market.id)
+          setLocationMessage(t.locationDetected(payload.market.name))
+          speak(t.locationDetected(payload.market.name))
+        } else {
+          const message = featureText.locationPrompt
+          setLocationMessage(message)
+          focusLocationSelectors()
+          speak(message)
+        }
         return
       }
       if (payload.intent === "list_alerts") {
@@ -653,6 +878,7 @@ function App() {
         let reply = payload.intent === "yesterday_price"
           ? t.yesterdayReply(cropName, payload.price.market, formatPrice(amount ?? 0))
           : t.todayReply(cropName, payload.price.market, formatPrice(amount ?? 0))
+        if (payload.localQuery) reply = `${featureText.locationAnswer(payload.price.market)} ${reply}`
         if ((payload.intent === "yesterday_price" || payload.intent === "trend") && payload.price.change !== null) {
           const movement = `${payload.price.change >= 0 ? "+" : "−"}${formatPrice(Math.abs(payload.price.change))} (${payload.price.changePercent?.toFixed(1) ?? "0"}%)`
           const description = payload.intent === "trend"
@@ -676,7 +902,7 @@ function App() {
     } finally {
       setStatus("idle")
     }
-  }, [chooseMarket, confirmAlert, coordinates, featureText, language, loadAlerts, marketId, pendingAlert, result, speak, speakWithMetadata, t])
+  }, [chooseMarket, confirmAlert, coordinates, featureText, focusLocationSelectors, language, loadAlerts, marketId, pendingAlert, result, selectedMarket, speak, speakWithMetadata, t])
 
   function startListening() {
     if (status === "listening") {
@@ -858,8 +1084,8 @@ function App() {
 
         <section className="location-section" aria-label={t.locationLabel}>
           <div className="current-mandi">
-            <strong>{featureText.currentMarket}:</strong> {selectedMarket ? `${selectedMarket.mandi}, ${selectedMarket.district}, ${selectedMarket.state}` : featureText.locationUnavailable}
-            <button type="button" className="change-mandi-button" onClick={() => document.getElementById("mandi-select")?.focus()}>
+            <strong>{featureText.currentMarket}:</strong> {selectedMarket ? `${selectedMarket.mandi}, ${selectedMarket.district}, ${selectedMarket.state}` : featureText.locationPrompt}
+            <button type="button" className="change-mandi-button" onClick={() => focusLocationSelectors()}>
               {featureText.changeMarket}
             </button>
           </div>
@@ -875,26 +1101,83 @@ function App() {
           </button>
           <p className="location-privacy">{featureText.locationPrivacy}</p>
           {locationMessage && <p className="location-message" role="status">{locationMessage}</p>}
+          {locationStatus === "error" && (
+            <button type="button" className="location-retry" onClick={() => void requestLocation()}>
+              {featureText.retry}
+            </button>
+          )}
+          {locationListLoading && <p className="location-message" role="status">{language === "hi" ? "मंडियाँ लोड हो रही हैं…" : "Loading mandis…"}</p>}
+          {locationListError && (
+            <div className="location-list-error" role="alert">
+              <span>{locationListError}</span>
+              <button type="button" onClick={() => void loadLocations()}>{featureText.retry}</button>
+            </div>
+          )}
           <div className="location-selectors">
-            <select aria-label={featureText.selectState} value={stateFilter} onChange={(event) => { setStateFilter(event.target.value); setDistrictFilter("") }}>
+            <select
+              id="state-select"
+              aria-label={featureText.selectState}
+              value={stateFilter}
+              disabled={locationListLoading || Boolean(locationListError)}
+              onChange={(event) => {
+                setStateFilter(event.target.value)
+                setDistrictFilter("")
+                setMarketId("")
+                localStorage.removeItem("kisan-mandi")
+              }}
+            >
               <option value="">{featureText.selectState}</option>
               {availableStates.map((state) => <option value={state} key={state}>{state}</option>)}
             </select>
-            <select aria-label={featureText.selectDistrict} value={districtFilter} onChange={(event) => setDistrictFilter(event.target.value)}>
+            <select
+              aria-label={featureText.selectDistrict}
+              value={districtFilter}
+              disabled={locationListLoading || Boolean(locationListError) || !stateFilter}
+              onChange={(event) => {
+                setDistrictFilter(event.target.value)
+                setMarketId("")
+                localStorage.removeItem("kisan-mandi")
+              }}
+            >
               <option value="">{featureText.selectDistrict}</option>
               {districts.map((district) => <option value={district} key={district}>{district}</option>)}
             </select>
-            <select id="mandi-select" aria-label={featureText.selectMarket} value={availableMandis.some((mandi) => mandi.marketId === marketId) ? marketId : ""} onChange={(event) => chooseMarket(event.target.value)}>
+            <select
+              id="mandi-select"
+              aria-label={featureText.selectMarket}
+              value={availableMandis.some((mandi) => mandi.marketId === marketId) ? marketId : ""}
+              disabled={locationListLoading || Boolean(locationListError) || !districtFilter}
+              onChange={(event) => chooseMarket(event.target.value)}
+            >
               <option value="">{featureText.selectMarket}</option>
-              {availableMandis.map((mandi) => <option value={mandi.marketId} key={mandi.marketId}>{mandi.mandi}</option>)}
+              {availableMandis.map((mandi) => (
+                <option value={mandi.marketId} key={mandi.marketId}>
+                  {mandi.hasRecentPrice ? "● " : ""}{mandi.mandi}{mandi.hasRecentPrice ? "" : ` · ${featureText.noPriceToday}`}
+                </option>
+              ))}
             </select>
           </div>
+          {selectedMarket && (!selectedMarket.hasRecentPrice || showNearbyHint) && (
+            <div className="home-location-guidance">
+              <p>
+                {selectedMarket.date
+                  ? `${selectedMarket.source ?? ""} · ${formatSourceDate(selectedMarket.date, language)}`
+                  : featureText.noPriceToday}
+              </p>
+              {nearestPricedMandi && (
+                <p>{nearestPricedMandi.market} · {nearestPricedMandi.distanceKm.toFixed(1)} km · {nearestPricedMandi.arrival_date}</p>
+              )}
+              <button type="button" onClick={() => void showNearbyPrice()}>{featureText.showNearbyPrice}</button>
+            </div>
+          )}
           {nearestMandis.length > 0 && (
             <div className="nearest-mandis">
               <strong>{t.nearby}</strong>
               {nearestMandis.map((mandi) => (
                 <button type="button" key={mandi.marketId} onClick={() => chooseMarket(mandi.marketId)}>
-                  {mandi.market} · {mandi.distanceKm.toFixed(1)} km · ₹{formatPrice(mandi.modal_price)} · {mandi.arrival_date} · {mandi.source}
+                  {mandi.hasRecentPrice ? "● " : ""}                  {mandi.market} · {mandi.distanceKm.toFixed(1)} km · {mandi.hasRecentPrice && mandi.modal_price !== null
+                      ? `₹${formatPrice(mandi.modal_price)} · ${mandi.arrival_date ?? ""} · ${mandi.source ?? ""}`
+                    : featureText.noPriceToday}
                 </button>
               ))}
             </div>

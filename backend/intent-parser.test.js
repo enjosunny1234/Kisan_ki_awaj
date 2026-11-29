@@ -44,7 +44,26 @@ test("parses Hindi number words and numeric digits", () => {
 })
 
 test("keeps a nearby-market price question as a contextual price lookup", () => {
+  const examples = [
+    ["yahan ke mandi ka bhaav batao", "hi"],
+    ["mere paas ki mandi mein gehu ka rate", "hinglish"],
+    ["price here", "en"],
+    ["nearby mandi price", "en"],
+    ["local price", "en"],
+  ]
+  for (const [phrase] of examples) {
+    const parsed = parseIntent(phrase, { crop: "wheat", marketId: "bareilly" })
+    assert.equal(parsed.intent, "price_lookup", phrase)
+    assert.equal(parsed.localQuery, true, phrase)
+  }
   assert.equal(parseIntent("Mere paas ki mandi mein gehu ka bhaav").intent, "price_lookup")
+})
+
+test("parses change-location and what-is-my-location voice commands", () => {
+  assert.equal(parseIntent("meri mandi badlo").intent, "change_location")
+  assert.equal(parseIntent("meri mandi Bareilly hai").intent, "change_location")
+  assert.equal(parseIntent("meri location kya hai").intent, "my_location")
+  assert.equal(parseIntent("what is my location").intent, "my_location")
 })
 
 test("asks for clarification instead of treating unclear speech as a price query", () => {

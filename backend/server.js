@@ -7,13 +7,14 @@ import { config } from "./config.js"
 import { db } from "./database.js"
 import { getSampleDataset, resolveCrop } from "./data-source.js"
 import { findMandiId, parseIntent } from "./intent-parser.js"
+import { createLocationRouter } from "./location-api.js"
+import { mergeSyncedMandis, seedMandiDirectory } from "./mandi-directory.js"
 import {
   createPriceAlert,
   deletePriceAlert,
   findNearestMandis,
   getHistory,
   listPriceAlerts,
-  listSavedLocations,
   rankCrops,
   rankPrices,
   toPublicPrice,
@@ -26,6 +27,8 @@ const dataset = getSampleDataset()
 const queryCache = new Map()
 const cacheDurationMs = 5 * 60 * 1000
 let activeSync = null
+seedMandiDirectory(db)
+mergeSyncedMandis(db)
 const marketAliases = {
   budaun: ["budaun", "badaun", "बदायूं", "बदायूँ"],
   bareilly: ["bareilly", "बरेली"],
@@ -40,6 +43,7 @@ const genericMarketWords = new Set([
   "a", "an", "the", "my", "nearby", "local", "nearest", "mandi", "market", "price", "rate", "rates",
   "bhav", "bhaav", "mein", "में", "मंडी", "बाजार", "पास", "की", "ka", "ki",
   "up", "uttar", "pradesh", "उत्तर", "प्रदेश", "यूपी", "पूरे", "district", "state",
+  "here", "there", "yahan", "yaha", "mere", "paas", "pass", "aas", "कहाँ", "कहां",
 ])
 
 app.use(express.json({ limit: "16kb" }))
@@ -91,14 +95,22 @@ function savedMarket(value) {
   return query.get(knownId ?? String(value), String(value)) ?? null
 }
 
+function directoryMarket(value) {
+  if (!value) return null
+  return db.prepare(`
+    SELECT market_key AS id, mandi AS name, state, district
+    FROM mandi_locations
+    WHERE market_key = ? OR lower(mandi) = lower(?)
+    LIMIT 1
+  `).get(String(value), String(value)) ?? null
+}
+
 function resolveMarket(text, preferredMarket) {
-  const explicitKnownId = findMandiId(text)
-  if (explicitKnownId) {
-    return savedMarket(explicitKnownId)
-  }
+  const explicitMarketId = findMandiId(text)
+  if (explicitMarketId) return directoryMarket(explicitMarketId)
   const rows = db.prepare(`
-    SELECT market_key AS id, market AS name, state, district FROM mandi_prices
-    ORDER BY LENGTH(market) DESC
+    SELECT market_key AS id, mandi AS name, state, district
+    FROM mandi_locations ORDER BY LENGTH(mandi) DESC
   `).all()
   const normalized = String(text).toLocaleLowerCase("en-IN").normalize("NFC")
   const named = rows.find((row) => normalized.includes(row.name.toLocaleLowerCase("en-IN")))
@@ -111,7 +123,7 @@ function resolveMarket(text, preferredMarket) {
   if (placeCandidates.some((candidate) => (
     !genericMarketWords.has(candidate) && !resolveCrop(candidate)
   ))) return null
-  return savedMarket(preferredMarket)
+  return preferredMarket ? directoryMarket(String(preferredMarket)) : null
 }
 
 function includeAlertPriceMetadata(alert) {
@@ -186,24 +198,29 @@ app.use("/api", publicLimiter)
 
 app.get("/api/health", (_request, response) => response.json({ status: "ok", storage: "sqlite" }))
 
-app.get("/api/locations", (_request, response) => {
-  const locations = listSavedLocations(db).map((location) => {
-    const latest = db.prepare(`
-      SELECT date, arrival_date, source FROM mandi_prices
-      WHERE market_key = ? ORDER BY date DESC LIMIT 1
-    `).get(location.marketId)
-    const coordinates = db.prepare("SELECT latitude, longitude FROM mandi_locations WHERE market_key = ?").get(location.marketId)
-    return {
-      ...location,
-      latitude: coordinates?.latitude ?? null,
-      longitude: coordinates?.longitude ?? null,
-      date: latest.date,
-      arrival_date: latest.arrival_date,
-      source: latest.source,
-      isStale: latest.date < indiaDate(),
-    }
+app.use("/api/locations", createLocationRouter(db, indiaDate))
+
+app.get("/api/status", (_request, response) => {
+  const lastSync = db.prepare(`
+    SELECT completed_at, status, rows_added, errors
+    FROM sync_log ORDER BY id DESC LIMIT 1
+  `).get()
+  const samplePriceRows = db.prepare(`
+    SELECT COUNT(*) AS count FROM mandi_prices WHERE source = 'Sample data'
+  `).get().count
+  return response.json({
+    mandiCount: db.prepare("SELECT COUNT(*) AS count FROM mandi_locations").get().count,
+    priceRowCount: db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count,
+    samplePriceRows,
+    latestPriceDate: db.prepare("SELECT MAX(date) AS date FROM mandi_prices").get().date ?? null,
+    lastSyncTime: lastSync?.completed_at ?? null,
+    lastSyncResult: lastSync ? {
+      status: lastSync.status,
+      rowsAdded: lastSync.rows_added,
+      sampleFallbackUsed: samplePriceRows > 0,
+      errors: JSON.parse(lastSync.errors),
+    } : null,
   })
-  response.json(locations)
 })
 
 app.get("/api/price", (request, response) => {
@@ -243,10 +260,13 @@ app.get("/api/nearby-mandis", (request, response) => {
   if (!validCoordinatePair(lat, lng) || (request.query.crop && !crop)) {
     return response.status(400).json({ error: "Valid coordinates and, if supplied, a supported crop are required." })
   }
-  const rows = findNearestMandis(db, lat, lng, crop?.id, indiaDate())
-  const first = rows[0]
+  const allRows = findNearestMandis(db, lat, lng, crop?.id, indiaDate(), null)
+  const rows = allRows.slice(0, 3)
+  const nearestWithPrice = allRows.find((row) => row.hasRecentPrice) ?? null
+  const first = nearestWithPrice ?? rows[0]
   return response.json({
     rows,
+    nearestWithPrice,
     date: first?.date ?? null,
     arrival_date: first?.arrival_date ?? null,
     source: first?.source ?? null,
@@ -316,7 +336,9 @@ app.get("/api/rank-crops", (request, response) => {
 })
 
 app.get("/api/prices", (request, response) => {
-  const market = request.query.market ? savedMarket(request.query.market) : null
+  const market = request.query.market
+    ? savedMarket(request.query.market) ?? directoryMarket(request.query.market)
+    : null
   if (request.query.market && !market) return response.status(400).json({ error: "Choose a mandi with saved data." })
   const crop = request.query.crop ? resolveCrop(request.query.crop) : null
   if (request.query.crop && !crop) return response.status(400).json({ error: "Unknown crop." })
@@ -331,8 +353,17 @@ app.post("/api/query", (request, response) => {
   if (!text) return response.status(400).json({ error: "Please include a question to look up." })
   const parsed = parseIntent(text, { crop: request.body?.contextCrop, marketId: request.body?.contextMarket })
   const crop = resolveCrop(text) ?? dataset.crops.find((entry) => entry.id === parsed.crop) ?? null
-  const market = resolveMarket(text, request.body?.contextMarket)
+  const market = resolveMarket(
+    text,
+    parsed.intent === "change_location" ? null : request.body?.contextMarket,
+  )
 
+  if (parsed.intent === "my_location") {
+    return response.json({
+      intent: parsed.intent,
+      market: market ? { id: market.id, name: market.name, state: market.state, district: market.district } : null,
+    })
+  }
   if (parsed.intent === "list_alerts") {
     return response.json({ intent: parsed.intent, alerts: listPriceAlerts(db).map(includeAlertPriceMetadata) })
   }
@@ -342,10 +373,15 @@ app.post("/api/query", (request, response) => {
     return response.json({ intent: parsed.intent, deleted: alert.id })
   }
   if (parsed.intent === "change_location") {
-    if (!market) return response.status(404).json({ error: "Name a mandi that has saved synchronized data.", code: "UNKNOWN_MANDI" })
-    return response.json({ intent: parsed.intent, market: { id: market.id, name: market.name, state: market.state, district: market.district } })
+    return response.json({
+      intent: parsed.intent,
+      market: market ? { id: market.id, name: market.name, state: market.state, district: market.district } : null,
+    })
   }
   if (parsed.intent === "repeat" || parsed.intent === "help") return response.json({ intent: parsed.intent })
+  if (!market && parsed.localQuery) {
+    return response.status(400).json({ error: "Tell me your mandi or use the location button first.", code: "LOCATION_REQUIRED" })
+  }
   if (!market) return response.status(404).json({ error: "Choose your mandi or name one with saved data.", code: "UNKNOWN_MANDI" })
 
   if (["highest_crop", "lowest_crop"].includes(parsed.intent)) {
@@ -390,7 +426,11 @@ app.post("/api/query", (request, response) => {
     return response.json({ intent: parsed.intent, crop: { id: crop.id, name: crop.name, emoji: crop.emoji }, ranking: ranked })
   }
   const price = getPrice(crop, market.id)
-  if (!price) return response.status(404).json({ error: "No saved price is available for that crop and mandi." })
+  if (!price) return response.status(404).json({
+    error: `No saved ${crop.name} price is available for ${market.name} today.`,
+    code: "NO_PRICE",
+    market: { id: market.id, name: market.name },
+  })
   if (parsed.intent === "yesterday_price" || parsed.intent === "trend") {
     if (price.history.length < 2) {
       return response.status(404).json({ error: "Yesterday's price is not saved yet.", code: "NO_YESTERDAY" })
@@ -423,6 +463,7 @@ app.post("/api/query", (request, response) => {
     bestMarket: comparison.bestMarket,
     crop: { id: crop.id, name: crop.name, emoji: crop.emoji },
     market: { id: market.id, name: market.name },
+    localQuery: parsed.localQuery,
   })
 })
 
@@ -475,7 +516,8 @@ export { app }
 if (!process.env.VERCEL) {
   const server = app.listen(config.port, "0.0.0.0", () => {
     console.log(`Kisan Awaaz API listening on ${config.port}; SQLite storage ready.`)
-    scheduleSync()
+    const savedRows = db.prepare("SELECT COUNT(*) AS count FROM mandi_prices").get().count
+    if (savedRows === 0) scheduleSync()
   })
 
   cron.schedule("0 9,15 * * *", () => scheduleSync(), { timezone: "Asia/Kolkata" })

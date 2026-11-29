@@ -1,4 +1,5 @@
 import { resolveCrop } from "./data-source.js"
+import { findDirectoryMandi } from "./mandi-directory.js"
 
 const mandiAliases = {
   budaun: ["budaun", "badaun", "बदायूं", "बदायूँ"],
@@ -49,19 +50,30 @@ export function findMandiId(text) {
   for (const [id, aliases] of Object.entries(mandiAliases)) {
     if (aliases.some((alias) => normalized.includes(alias))) return id
   }
-  return null
+  return findDirectoryMandi(normalized)?.marketKey ?? null
+}
+
+export function isLocalPriceQuery(text) {
+  const normalized = String(text ?? "").toLocaleLowerCase("en-IN").normalize("NFC")
+  return [
+    "yahan", "yaha", "यहाँ", "यहां", "mere paas", "mere yahan", "मेरे पास", "मेरे पास की", "मेरे यहाँ", "मेरे यहां",
+    "पास की", "आस पास", "nearby", "near me", "around me", "local price", "price here",
+  ].some((phrase) => normalized.includes(phrase))
 }
 
 export function parseIntent(text, context = {}) {
   const normalized = String(text ?? "").toLocaleLowerCase("en-IN").normalize("NFC")
   const marketId = findMandiId(normalized)
+  const localQuery = isLocalPriceQuery(normalized)
   let intent = null
-  if (/\b(repeat|again|dobara|phir se|फिर से|दोबारा)\b/.test(normalized)) intent = "repeat"
+  if (/meri (location|jagah) kya hai|my location|where am i|मेरी (लोकेशन|जगह) क्या है|मैं कहाँ हूँ|मैं कहां हूँ/.test(normalized)) intent = "my_location"
+  else if (/meri mandi badlo|meri location badlo|change (my )?(mandi|location)|मंडी बदल|मेरी मंडी बदल|मेरी लोकेशन बदल/.test(normalized)) intent = "change_location"
+  else if (/\b(repeat|again|dobara|phir se|फिर से|दोबारा)\b/.test(normalized)) intent = "repeat"
   else if (/help|madad|मदद|सहायता/.test(normalized)) intent = "help"
   else if (/alerts? dikha|show (my )?alerts|mere alerts|मेरे अलर्ट|अलर्ट दिख/.test(normalized)) intent = "list_alerts"
   else if (/alert hata|delete (my )?alerts?|remove (my )?alert|अलर्ट हट|अलर्ट मिट/.test(normalized)) intent = "delete_alert"
   else if (/alert|notify|remind|अलर्ट|सूचना|बता देना/.test(normalized)) intent = "set_alert"
-  else if (/meri mandi|my mandi|change (my )?location|मंडी बदल|मेरी मंडी/.test(normalized)) intent = "change_location"
+  else if (/meri mandi|my mandi|मेरी मंडी/.test(normalized)) intent = "change_location"
   else if (/sabse zyada kis mandi|highest.?priced mandi|highest[- ]priced.*(wheat|rice|mustard|potato|onion|crop)|which mandi.*highest|highest price.*mandi|सबसे ज़्यादा किस मंडी|सबसे ज्यादा किस मंडी|सबसे महंगा.*मंडी/.test(normalized)) intent = "highest_mandi"
   else if (/sabse sasta kahan|lowest.?priced mandi|lowest price.*mandi|सबसे सस्ता कहाँ|सबसे सस्ता कहां/.test(normalized)) intent = "lowest_mandi"
   else if (/sabse mehnga kaunsi|highest.?priced crop|सबसे महंगा कौन|सबसे महँगा कौन/.test(normalized)) intent = "highest_crop"
@@ -73,5 +85,11 @@ export function parseIntent(text, context = {}) {
 
   const crop = resolveCrop(normalized) ?? context.crop ?? null
   intent ??= resolveCrop(normalized) ? "price_lookup" : "help"
-  return { intent, crop, marketId: marketId ?? context.marketId ?? null, threshold: intent === "set_alert" ? parseHindiNumber(normalized) : null }
+  return {
+    intent,
+    crop,
+    marketId: marketId ?? context.marketId ?? null,
+    localQuery,
+    threshold: intent === "set_alert" ? parseHindiNumber(normalized) : null,
+  }
 }
